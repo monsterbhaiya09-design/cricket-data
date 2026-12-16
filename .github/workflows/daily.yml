@@ -24,6 +24,19 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - run: pip install duckdb pyarrow
+      - name: Download helper
+        run: |
+          cat > /tmp/getzip.sh <<'SH'
+          #!/bin/bash
+          # getzip <url> <out>: retry until a valid zip arrives
+          for i in 1 2 3 4 5; do
+            curl -fsSL --retry 3 -A "Mozilla/5.0 (cricket-data pipeline; github.com/monsterbhaiya09-design/cricket-data)" -o "$2" "$1" \
+              && python -c "import zipfile,sys; sys.exit(0 if zipfile.is_zipfile('$2') else 1)" && { ls -la "$2"; exit 0; }
+            echo "attempt $i: not a valid zip ($(head -c 200 "$2" 2>/dev/null | tr -d '\0' | head -c 200))"; sleep $((i*20))
+          done
+          exit 1
+          SH
+          chmod +x /tmp/getzip.sh
       - name: Get base data (release asset) or build from scratch
         run: |
           mkdir -p data/db data/raw data/prev
@@ -32,12 +45,12 @@ jobs:
           if gh release download data-latest -D data/db -p '*.parquet'; then echo "base found";
           else
             echo "No base on release: building from all_json.zip"
-            curl -fsSLo data/raw/all_json.zip https://cricsheet.org/downloads/all_json.zip
+            /tmp/getzip.sh https://cricsheet.org/downloads/all_json.zip data/raw/all_json.zip
             python engine/ingest.py data/raw/all_json.zip data/db
           fi
       - name: Merge last 2 days
         run: |
-          curl -fsSLo data/raw/recent.zip https://cricsheet.org/downloads/recently_added_2_json.zip
+          /tmp/getzip.sh https://cricsheet.org/downloads/recently_added_2_json.zip data/raw/recent.zip
           python engine/update.py data/raw/recent.zip
       - name: Build tables
         run: |
