@@ -1,0 +1,15 @@
+2026-12-16T18:17Z
+{
+ "version": 202612161817,
+ "schema": 1,
+ "latest_match": "2026-12-16",
+ "matches": 23895,
+ "players": 14193,
+ "built_at": "2026-12-16T18:17Z",
+ "size": 10496253,
+ "sha256": "704209b2cbac577a785822c4f42cf5e87f8d9fda15deea976bdca00dda8d7ed7",
+ "db_size": 31670272,
+ "db_sha256": "c81079e60deadd6575331041fee91f99b184cf2d6cb78616864f1c038724a01c",
+ "fingerprint": "2026-12-16|23895|14193|282363|1",
+ "url": "https://github.com/monsterbhaiya09-design/cricket-data/releases/download/data-latest/app.db.gz"
+}
