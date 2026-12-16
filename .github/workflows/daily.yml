@@ -1,0 +1,71 @@
+name: daily-data
+on:
+  schedule:
+    - cron: '30 0 * * *'   # 06:00 IST daily
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Publish app.db even if the data did not change'
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency:
+  group: daily-data
+  cancel-in-progress: false
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install duckdb pyarrow
+      - name: Get base data (release asset) or build from scratch
+        run: |
+          mkdir -p data/db data/raw data/prev
+          curl -fsSLo data/raw/people.csv https://cricsheet.org/register/people.csv
+          gh release download data-latest -D data/prev -p version.json || echo "no previous version.json"
+          if gh release download data-latest -D data/db -p '*.parquet'; then echo "base found";
+          else
+            echo "No base on release: building from all_json.zip"
+            curl -fsSLo data/raw/all_json.zip https://cricsheet.org/downloads/all_json.zip
+            python engine/ingest.py data/raw/all_json.zip data/db
+          fi
+      - name: Merge last 2 days
+        run: |
+          curl -fsSLo data/raw/recent.zip https://cricsheet.org/downloads/recently_added_2_json.zip
+          python engine/update.py data/raw/recent.zip
+      - name: Build tables
+        run: |
+          python engine/stats.py data/db
+          python engine/normalise.py
+          python engine/matchups.py
+      - name: Export app.db
+        run: python engine/export_app.py
+      - name: Gzip + version.json
+        id: ver
+        run: |
+          FORCE=""; [ "${{ inputs.force }}" = "true" ] && FORCE="--force"
+          python engine/publish_version.py data/db/app.db data/out data/prev/version.json $FORCE | tee ver.log
+          grep -q 'PUBLISH=1' ver.log && echo "publish=1" >> $GITHUB_OUTPUT || echo "publish=0" >> $GITHUB_OUTPUT
+          ls -la data/out || true
+      - name: Publish
+        run: |
+          gh release view data-latest || gh release create data-latest --latest --title "Latest data" --notes "Auto-updated daily from Cricsheet (ODC-By). Player styles from Wikipedia (CC BY-SA 4.0). app.db.gz + version.json are what the app downloads; *.parquet are the base for incremental runs."
+          # parquet base always refreshed (keeps the incremental merge current)
+          gh release upload data-latest data/db/matches.parquet data/db/match_players.parquet data/db/deliveries.parquet --clobber
+          if [ "${{ steps.ver.outputs.publish }}" = "1" ]; then
+            # db first, version.json last, so clients never see a version whose file is not there yet
+            gh release upload data-latest data/out/app.db.gz --clobber
+            gh release upload data-latest data/out/version.json --clobber
+          fi
+      - name: Record run (keeps scheduled workflow active)
+        run: |
+          date -u +"%Y-%m-%dT%H:%MZ" > last_update.txt
+          [ -f data/out/version.json ] && cat data/out/version.json >> last_update.txt || cat data/prev/version.json >> last_update.txt || true
+          git config user.name "cricket-bot"; git config user.email "cricket-bot@users.noreply.github.com"
+          git add last_update.txt && git commit -m "daily data $(date -u +%F)" && git push || echo "no change"
