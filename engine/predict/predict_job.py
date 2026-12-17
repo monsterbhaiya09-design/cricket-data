@@ -43,6 +43,59 @@ def load_map(state):
     return pd.DataFrame(columns=['api_id', 'api_name', 'team', 'player_id', 'cs_name', 'method', 'score', 'first_seen'])
 
 
+def _rec(g):
+    """compact record [matches, runs, balls, outs, balls_bowled, runs_conceded, wkts, avg_pts] from fp rows"""
+    if not len(g):
+        return None
+    return [int(len(g)), int(g.runs.sum()), int(g.balls_faced.sum()), int(g.dismissed.sum()), int(g.balls_bowled.sum()),
+            int(g.runs_conceded.sum()), int(g.wkts.sum()), round(float(g.pts.mean()), 1)]
+
+
+def match_context(fp, f, pids):
+    """Per-player context for THIS match from Cricsheet T20 history (men): competition record, at this venue,
+    vs this opponent, last 10 T20 innings. Small (~150 B/player); the app adds PvP / vs bowling type from app.db."""
+    out = {}
+    if not pids:
+        return out
+    g = fp[fp.player_id.isin(pids) & (fp.gender == 'male')]
+    g = g.sort_values(['mdate', 'match_id'], ascending=False)
+    teams = f['teams']
+    for pid, x in g.groupby('player_id', sort=False):
+        team = x.team.iloc[0]
+        opp = teams[1] if team == teams[0] else teams[0] if team == teams[1] else None
+        comp = x[x.event == f['event']] if f.get('team_type') == 'club' and f.get('event') else x[x.fmt == 'T20I']
+        d = {'c': _rec(comp), 'v': _rec(x[x.venue_key == f.get('venue_key')]) if f.get('venue_key') else None,
+             'o': _rec(x[x.opp == opp]) if opp else None,
+             'f': [[round(float(r.pts)), int(r.runs), int(r.balls_faced), int(r.dismissed), int(r.wkts), int(r.runs_conceded), int(r.balls_bowled), int(r.batted)]
+                   for r in x.head(10).itertuples()],
+             'n': int(len(x))}
+        out[pid] = {k: v for k, v in d.items() if v is not None}
+    return out
+
+
+def update_history(state, matches):
+    """predictions_history.json: the last prediction made before each match started (kept 60 days) -
+    lets the app show 'our pick vs what happened' on finished matches."""
+    p = os.path.join(state, 'predictions_history.json')
+    try:
+        h = json.load(open(p))
+    except Exception:
+        h = {'schema': 1, 'matches': {}}
+    t = now_utc()
+    for m in matches:
+        st = parse_gmt(m['start'].replace('Z', ''))
+        if st is not None and t > st + dt.timedelta(minutes=15) and m['id'] in h['matches']:
+            continue   # frozen: keep the pre-match snapshot
+        h['matches'][m['id']] = dict(id=m['id'], start=m['start'], name=m['name'], series=m['series'], teams=[x['name'] for x in m['teams']],
+                                     venue=m.get('venue'), lineup=m['lineup'], xi_pts=m['xi_pts'],
+                                     players=[dict(n=x['n'], t=x['t'], pid=x['pid'], x=x['x'], p=x['p'], c=x['c'], r=x['r'])
+                                              for x in m['players'] if x['xi']])
+    cut = t - dt.timedelta(days=60)
+    h['matches'] = {k: v for k, v in h['matches'].items() if (parse_gmt(v['start'].replace('Z', '')) or t) >= cut}
+    h['updated'] = t.strftime('%Y-%m-%dT%H:%M:%SZ')
+    json.dump(h, open(p, 'w'), separators=(',', ':'), ensure_ascii=False)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--mode', default='daily'); ap.add_argument('--state', required=True)
@@ -173,9 +226,14 @@ def main():
                            p=int(round(100 * float(r['p50']))), xi=i in xi, c='C' if cap and i == cap[0] else ('VC' if len(cap) > 1 and i == cap[1] else None),
                            pid=pid, h=bool(pd.notna(r.get('career_raw'))), m=int(r.get('n_prev') or 0), d=r['meta_drivers']))
         toss = f.get('toss')
+        cx = match_context(pred.fp, f, [x['pid'] for x in ps if x['pid']])
+        for x in ps:
+            if x['pid'] and x['pid'] in cx:
+                x['cx'] = cx[x['pid']]
         matches.append(dict(
             id=f['id'], name=f['name'], series=f['series'], start=f['start'] + 'Z' if not f['start'].endswith('Z') else f['start'],
-            venue=f.get('venue_raw'), venue_known=bool(f.get('venue_key')), tier=f['tier'], fmt=f['fmt'],
+            venue=f.get('venue_raw'), venue_known=bool(f.get('venue_key')), venue_key=f.get('venue_key'), tier=f['tier'], fmt=f['fmt'],
+            event=f.get('event'), team_type=f.get('team_type'),
             teams=[dict(name=t, api=at, short=f.get('team_short', {}).get(at) or short_name(t), img=f.get('team_img', {}).get(at))
                    for t, at in zip(f['teams'], f['api_teams'])],
             lineup=f['lineup'], variant=f['variant'], toss=dict(winner=toss.get('winner'), choice=toss.get('choice')) if toss else None,
@@ -187,6 +245,10 @@ def main():
                           if os.path.exists(os.path.join(a.models, 'meta.json')) else None),
                matches=matches)
     json.dump(out, open(pred_f, 'w'), separators=(',', ':'), ensure_ascii=False)
+    try:
+        update_history(a.state, matches)
+    except Exception as e:
+        print('history update failed:', e)
     rate = round(stats['mapped'] / stats['players'], 3) if stats['players'] else None
     last.update(sig=sig, generated=out['generated'], matches=len(matches), name_match=dict(stats, rate=rate),
                 api_hits_today=api.hits_today(), api_calls_run=api.calls)

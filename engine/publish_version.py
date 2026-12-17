@@ -17,8 +17,12 @@ meta = dict(con.execute('select k, v from meta').fetchall())
 n_players = con.execute('select count(*) from players').fetchone()[0]
 n_matches = con.execute('select count(*) from matches').fetchone()[0]
 n_pvp = con.execute('select count(*) from pvp').fetchone()[0]
+try:
+    n_sc = con.execute('select count(*) from scorecard').fetchone()[0]
+except Exception:
+    n_sc = 0
 con.close()
-fingerprint = f"{meta.get('last_match')}|{n_matches}|{n_players}|{n_pvp}|{meta.get('schema')}"
+fingerprint = f"{meta.get('last_match')}|{n_matches}|{n_players}|{n_pvp}|{meta.get('schema')}" + (f"|sc{n_sc}" if n_sc else '')
 
 prev = {}
 if prev_path and os.path.exists(prev_path):
@@ -55,6 +59,7 @@ v = {
     'db_size': os.path.getsize(db),
     'db_sha256': sha(db),
     'fingerprint': fingerprint,
+    'sc_from': meta.get('sc_from'),
     'url': 'https://github.com/monsterbhaiya09-design/cricket-data/releases/download/data-latest/app.db.gz',
 }
 json.dump(v, open(os.path.join(out, 'version.json'), 'w'), indent=1)

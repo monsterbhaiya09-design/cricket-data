@@ -70,6 +70,12 @@ jobs:
           python engine/publish_version.py data/db/app.db data/out data/prev/version.json $FORCE | tee ver.log
           grep -q 'PUBLISH=1' ver.log && echo "publish=1" >> $GITHUB_OUTPUT || echo "publish=0" >> $GITHUB_OUTPUT
           ls -la data/out || true
+      - name: Scorecard archive (older matches, downloaded on demand by the app)
+        id: sc
+        run: |
+          gh release download data-latest -D data/prev -p scorecards_old.json || echo "no previous archive"
+          python engine/publish_scorecards.py data/db/scorecards_old.db data/out data/prev/scorecards_old.json | tee sc.log
+          grep -q 'PUBLISH_SC=1' sc.log && echo "publish=1" >> $GITHUB_OUTPUT || echo "publish=0" >> $GITHUB_OUTPUT
       - name: Publish
         run: |
           gh release view data-latest || gh release create data-latest --latest --title "Latest data" --notes "Auto-updated daily from Cricsheet (ODC-By). Player styles from Wikipedia (CC BY-SA 4.0). app.db.gz + version.json are what the app downloads; *.parquet are the base for incremental runs."
@@ -79,6 +85,10 @@ jobs:
             # db first, version.json last, so clients never see a version whose file is not there yet
             gh release upload data-latest data/out/app.db.gz --clobber
             gh release upload data-latest data/out/version.json --clobber
+          fi
+          if [ "${{ steps.sc.outputs.publish }}" = "1" ]; then
+            gh release upload data-latest data/out/scorecards_old.db.gz --clobber
+            gh release upload data-latest data/out/scorecards_old.json --clobber
           fi
       - name: Predictions (fixtures + squads from CricketData.org, LightGBM model)
         # never blocks the data publish above; without the CRICKETDATA_API_KEY secret it publishes no new fixtures

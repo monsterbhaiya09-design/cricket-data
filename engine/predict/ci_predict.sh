@@ -65,6 +65,7 @@ fi
 gh release upload data-latest $DL/predict_state.tar.gz --clobber
 if grep -q 'CHANGED=1' /tmp/pjob.log; then
   gh release upload data-latest $PO/predictions.json --clobber
+  [ -f $ST/predictions_history.json ] && gh release upload data-latest $ST/predictions_history.json --clobber || true
   echo "predictions.json published ($(stat -c %s $PO/predictions.json) bytes)"
 fi
 python - <<'PY'

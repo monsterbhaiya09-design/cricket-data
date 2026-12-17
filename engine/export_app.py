@@ -2,9 +2,9 @@
 Run after matchups.py:  python engine/export_app.py [duckdb_path] [out_path] [styles_parquet]
 Defaults: data/db/cricket.duckdb  ->  data/db/app.db
 Players are keyed by an integer `pid` (surrogate for the Cricsheet player_id, which is also stored).
-Tables: meta, players, bat_career, bowl_career, teams, h2h, venues, venue_stats, venue_top, matches, pvp, bowl_top, bat_type
+Tables: meta, players, scorecard (per match JSON: innings list {i,t,b,w,f,x,tot,dnb}), bat_career, bowl_career, teams, h2h, venues, venue_stats, venue_top, matches, pvp, bowl_top, bat_type
 """
-import duckdb, sqlite3, os, sys, time, re, json
+import duckdb, sqlite3, os, sys, time, re, json, zlib
 
 DB = sys.argv[1] if len(sys.argv) > 1 else 'data/db/cricket.duckdb'
 OUT = sys.argv[2] if len(sys.argv) > 2 else 'data/db/app.db'
@@ -151,6 +151,81 @@ type_rows = c.execute("""
 select b.pid, t.fmt_group, t.phase, t.bowl_group, t.balls, t.runs::int, t.outs::int, t.dots::int, t.fours::int, t.sixes::int
 from bat_vs_type t join pid b on b.player_id=t.batter_id where t.balls>=12
 qualify row_number() over (partition by b.pid, t.fmt_group, t.phase, t.bowl_group order by t.balls desc)=1""").fetchall()
+
+# ---------- full scorecards (one compact JSON row per match) ----------
+KIND = {'caught': 'c', 'bowled': 'b', 'lbw': 'lbw', 'run out': 'ro', 'stumped': 'st', 'caught and bowled': 'cb',
+        'hit wicket': 'hw', 'retired hurt': 'rh', 'retired not out': 'rh', 'retired out': 'rt', 'obstructing the field': 'obs',
+        'handled the ball': 'hb', 'hit the ball twice': 'h2', 'timed out': 'to'}
+c.execute("""create temp table outs as
+select match_id, innings, player_out_id pid_out, wicket_kind kind, bowler_id, nullif(split_part(coalesce(fielder_ids,''), ',', 1),'') fielder
+from deliveries where player_out_id is not null
+union all select match_id, innings, player2_out_id, wicket2_kind, bowler_id, null from deliveries where player2_out_id is not null""")
+sc_bat = c.execute("""
+select b.match_id, b.innings, bp.pid, b.runs::int, b.balls::int, b.fours::int, b.sixes::int, o.kind, wp.pid, fp.pid, b.pos::int
+from bat_inn b join pid bp on bp.player_id=b.player_id
+left join (select * from outs qualify row_number() over (partition by match_id, innings, pid_out order by kind)=1) o
+  on o.match_id=b.match_id and o.innings=b.innings and o.pid_out=b.player_id
+left join pid wp on wp.player_id=o.bowler_id left join pid fp on fp.player_id=o.fielder
+order by b.match_id, b.innings, b.pos""").fetchall()
+sc_bowl = c.execute("""
+with ov as (select match_id, innings, bowler_id, over, sum(runs_batter+wides+noballs) r, count(*) filter (where wides=0 and noballs=0) lb
+  from deliveries group by all),
+mo as (select match_id, innings, bowler_id, count(*) filter (where r=0 and lb>=6) maidens, min(over) first_over from ov group by all),
+bw as (select match_id, innings, bowler_id, sum(case when wides>0 then 1 else 0 end) wd, sum(case when noballs>0 then 1 else 0 end) nb from deliveries group by all)
+select b.match_id, b.innings, p.pid, b.balls::int, coalesce(mo.maidens,0)::int, b.runs::int, b.wkts::int, bw.wd::int, bw.nb::int
+from bowl_inn b join pid p using(player_id)
+left join mo on mo.match_id=b.match_id and mo.innings=b.innings and mo.bowler_id=b.player_id
+left join bw on bw.match_id=b.match_id and bw.innings=b.innings and bw.bowler_id=b.player_id
+order by b.match_id, b.innings, mo.first_over""").fetchall()
+sc_fow = c.execute("""
+with d as (select match_id, innings, ball_seq, over, runs_total, wides, noballs, player_out_id, player2_out_id, wicket_kind,
+   sum(runs_total) over w cum, sum(case when wides=0 and noballs=0 then 1 else 0 end) over w lb from deliveries
+   window w as (partition by match_id, innings order by over, ball_seq rows unbounded preceding))
+select match_id, innings, cum::int, lb::int, p.pid from d join pid p on p.player_id=d.player_out_id
+where player_out_id is not null and coalesce(wicket_kind,'') not in ('retired hurt','retired not out')
+order by match_id, innings, over, ball_seq""").fetchall()
+sc_x = c.execute("""select match_id, innings, any_value(batting_team), sum(byes)::int, sum(legbyes)::int, sum(wides)::int, sum(noballs)::int, sum(penalty)::int,
+  sum(runs_total)::int, count(*) filter (where wides=0 and noballs=0)::int from deliveries group by all order by 1,2""").fetchall()
+sc_xi = c.execute("""select mp.match_id, mp.team, p.pid from match_players mp join pid p using(player_id) order by mp.match_id, mp.team, mp.order_listed""").fetchall()
+scard = {}
+def _inn(mid, i):
+    m = scard.setdefault(mid, {})
+    return m.setdefault(i, {'b': [], 'w': [], 'f': []})
+for mid, i, p, r, b, f4, f6, kind, wp, fp, pos in sc_bat:
+    row = [p, r, b, f4, f6]
+    if kind:
+        row += [KIND.get(kind, kind[:3])] + ([wp] if kind in ('caught', 'bowled', 'lbw', 'stumped', 'caught and bowled', 'hit wicket') else [0]) + ([fp] if fp and kind in ('caught', 'run out', 'stumped') else [])
+    _inn(mid, i)['b'].append(row)
+for mid, i, p, balls, md, r, w, wd, nb in sc_bowl:
+    _inn(mid, i)['w'].append([p, balls, md, r, w, wd, nb])
+for mid, i, cum, lb, p in sc_fow:
+    _inn(mid, i)['f'].append([cum, lb, p])
+for mid, i, team, by, lby, wd, nb, pen, tot, lb in sc_x:
+    d = _inn(mid, i); d['t'] = team; d['x'] = [by, lby, wd, nb, pen]; d['tot'] = [tot, lb]
+xi = {}
+for mid, team, p in sc_xi:
+    xi.setdefault(mid, {}).setdefault(team, []).append(p)
+sc_rows = []
+for mid, inns in scard.items():
+    out = []
+    for i in sorted(inns):
+        d = inns[i]
+        batted = {r[0] for r in d['b']}
+        team_xi = xi.get(mid, {}).get(d.get('t'), [])
+        if not team_xi:  # renamed team: pick the XI that contains the batters
+            for t, ps in xi.get(mid, {}).items():
+                if batted & set(ps): team_xi = ps; break
+        d['dnb'] = [p for p in team_xi if p not in batted]
+        d['i'] = i
+        out.append(d)
+    sc_rows.append((mid, json.dumps(out, separators=(',', ':'))))
+mdate_of = dict(c.execute("select match_id, mdate::varchar from m").fetchall())
+_d = c.execute("select (max(mdate) - interval 365 day)::date from m").fetchone()[0]
+# app.db keeps the last 12-15 months of scorecards; the boundary moves once a quarter so the archive changes rarely
+SC_FROM = f"{_d.year}-{((_d.month - 1) // 3) * 3 + 1:02d}-01"
+sc_new = [r for r in sc_rows if (mdate_of.get(r[0]) or '') >= SC_FROM]
+sc_old = [r for r in sc_rows if (mdate_of.get(r[0]) or '') < SC_FROM]
+print(f"scorecards: {len(sc_new)} in app.db, {len(sc_old)} archive")
 players = c.execute("""select pid.pid, pl.player_id, pl.name, pl.short_name, pl.gender, pl.country, pl.teams, pl.bat_hand, pl.bowl_style, pl.bowl_group, pl.matches, pl.last_date::varchar
 from pl join pid using(player_id)""").fetchall()
 last_match = c.execute("select max(mdate)::varchar, count(*) from m").fetchone()
@@ -174,6 +249,7 @@ create table venue_top(vid int, fmt text, gender text, kind text, pid int, val i
 create table matches(mid text primary key, date text, fmt text, gender text, comp text, event text, venue text, city text, team1 text, team2 text,
   winner text, result text, margin text, pom text, vid int, inns text, toss text) without rowid;
 create table pvp(bat int, bowl int, fmt text, phase text, balls int, runs int, outs int, dots int, fours int, sixes int, est_sr10 int, est_avg10 int, conf text, last_year int, primary key(bat,bowl,fmt,phase)) without rowid;
+create table scorecard(mid text primary key, sc text);
 create table bat_type(pid int, fmt text, phase text, bowl_group text, balls int, runs int, outs int, dots int, fours int, sixes int, primary key(pid,fmt,phase,bowl_group)) without rowid;
 """)
 s.executemany("insert into players values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -203,9 +279,10 @@ for (mid, date, fmt, g, compn, ev, ven, city, t1, t2, w, res, wr, ww, meth, pom,
 s.executemany("insert into matches values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", mout)
 s.executemany("insert into pvp values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", pvp_rows)
 s.executemany("insert into bat_type values (?,?,?,?,?,?,?,?,?,?)", type_rows)
+s.executemany("insert into scorecard values (?,?)", sc_new)
 import datetime
 meta = {'built_at': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%MZ'), 'last_match': last_match[0], 'n_matches': str(last_match[1]),
-        'n_players': str(len(players)), 'schema': '1',
+        'n_players': str(len(players)), 'schema': '1', 'sc_from': SC_FROM, 'sc_old': str(len(sc_old)),
         'credits': 'Ball-by-ball data: Cricsheet (cricsheet.org, ODC-By). Player styles: Wikipedia (CC BY-SA 4.0).',
         'note': 'Afghanistan matches after Oct 2023 are missing (withheld by Cricsheet).'}
 s.executemany("insert into meta values (?,?)", list(meta.items()))
@@ -223,4 +300,13 @@ create index teams_n on teams(n desc);
 analyze;
 """)
 s.commit(); s.execute("vacuum"); s.close()
+# archive of older scorecards (separate file next to OUT)
+OLD = os.path.join(os.path.dirname(os.path.abspath(OUT)), 'scorecards_old.db')
+if os.path.exists(OLD): os.remove(OLD)
+o = sqlite3.connect(OLD)
+o.executescript("pragma page_size=4096; pragma journal_mode=off; create table scorecard_z(mid text primary key, z blob); create table meta(k text primary key, v text);")
+o.executemany("insert into scorecard_z values (?,?)", [(m, zlib.compress(j.encode(), 9)) for m, j in sorted(sc_old)])
+o.executemany("insert into meta values (?,?)", [('sc_to', SC_FROM), ('n', str(len(sc_old)))])
+o.commit(); o.execute("vacuum"); o.close()
+print(f"wrote {OLD}: {os.path.getsize(OLD)/1e6:.1f} MB")
 print(f"wrote {OUT}: {os.path.getsize(OUT)/1e6:.1f} MB in {time.time()-t0:.0f}s; players={len(players)} matches={len(mout)} pvp={len(pvp_rows)} bat_type={len(type_rows)}")

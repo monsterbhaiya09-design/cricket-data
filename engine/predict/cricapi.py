@@ -4,7 +4,9 @@
   (the pipeline then degrades: no new fixtures; cached fixtures/squads keep being used).
 - The key is never printed, logged or cached: the 'apikey' field CricketData echoes back is stripped.
 - Free plan: 100 credits/day; "fantasy" endpoints (squads, scorecard, points) cost 10 credits per hit.
-  We stop at BUDGET (default 88) using the server's own `info.hitsToday` counter when it is known.
+  Budget split (2026-12-17): predictions may spend BUDGET (CRICAPI_BUDGET, default 60) credits/day of their own;
+  live scores (engine/live_scores.py) have 35. Both also stop when the server's `info.hitsToday` for the key
+  reaches TOTAL_CAP (default 95), so the two jobs together stay under the free 100/day.
 """
 import os, json, time, re, datetime as dt, urllib.request, urllib.parse, urllib.error
 
@@ -22,7 +24,8 @@ class CricAPI:
         self.key = os.environ.get('CRICKETDATA_API_KEY', '').strip()
         self.dir = os.path.join(state_dir, 'api_cache'); os.makedirs(self.dir, exist_ok=True)
         self.usage_f = os.path.join(state_dir, 'usage.json')
-        self.budget = int(budget or os.environ.get('CRICAPI_BUDGET', 88))
+        self.budget = int(budget or os.environ.get('CRICAPI_BUDGET', 60))
+        self.total_cap = int(os.environ.get('TOTAL_CAP', 95))
         self.dry = dry
         self.usage = self._load_usage()
         self.calls = []   # this run: (endpoint, cost, ok)
@@ -45,11 +48,15 @@ class CricAPI:
         json.dump(self.usage, open(self.usage_f, 'w'), indent=1)
 
     def hits_today(self):
+        """credits this job spent today (its own counter)"""
+        return self.usage.get('hits', 0)
+
+    def key_hits_today(self):
         s = self.usage.get('server_hits')
         return max(self.usage.get('hits', 0), s if s is not None else 0)
 
     def can_spend(self, ep):
-        return self.hits_today() + COST(ep) <= self.budget
+        return self.hits_today() + COST(ep) <= self.budget and self.key_hits_today() + COST(ep) <= self.total_cap
 
     @property
     def enabled(self):
@@ -104,7 +111,7 @@ class CricAPI:
                 self.usage['server_hits'] = int(info['hitsToday'])
             if isinstance(info.get('hitsLimit'), (int, float)):
                 self.usage['limit'] = int(info['hitsLimit'])
-                self.budget = min(self.budget, int(info['hitsLimit']) - 8)
+                self.total_cap = min(self.total_cap, int(info['hitsLimit']) - 5)
             ok = d.get('status') == 'success'
             if not ok:
                 print(f"[cricapi] {ep} {params}: status={d.get('status')} reason={str(d.get('reason') or d.get('message') or '')[:160]}")
