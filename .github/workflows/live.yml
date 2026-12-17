@@ -10,6 +10,10 @@ on:
         description: 'Poll now even if nothing is due'
         type: boolean
         default: false
+      seed:
+        description: 'Testing only: gzip+base64 live.json to publish as-is (used when no fresh poll happens)'
+        required: false
+        default: ''
 permissions:
   contents: write
 concurrency:
@@ -29,15 +33,18 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Poll if due
         id: poll
+        env:
+          SEED: ${{ inputs.seed }}
         run: |
-          if [ -z "$CRICKETDATA_API_KEY" ]; then echo "Secret CRICKETDATA_API_KEY not set - skipping"; exit 0; fi
           mkdir -p /tmp/prev /tmp/out
+          if [ -n "$SEED" ]; then echo "$SEED" | base64 -d | gunzip > /tmp/out/live.json && python3 -c "import json;json.load(open('/tmp/out/live.json'))" && echo "POLLED=1 (seed)" > /tmp/live.log; exit 0; fi
+          if [ -z "$CRICKETDATA_API_KEY" ]; then echo "Secret CRICKETDATA_API_KEY not set - skipping"; exit 0; fi
           gh release download data-latest -p live.json -D /tmp/prev --clobber || echo "no previous live.json"
           F=""; [ "${{ inputs.force }}" = "true" ] && F="--force"
           python3 engine/live_scores.py /tmp/prev/live.json /tmp/out $F | tee /tmp/live.log
       - name: Publish
         run: |
           [ -f /tmp/out/live.json ] && grep -q 'POLLED=1' /tmp/live.log || { echo "nothing to publish"; exit 0; }
-          if grep -qF "$CRICKETDATA_API_KEY" /tmp/out/live.json; then echo "key found in output - abort"; exit 1; fi
+          if [ -n "$CRICKETDATA_API_KEY" ] && grep -qF "$CRICKETDATA_API_KEY" /tmp/out/live.json; then echo "key found in output - abort"; exit 1; fi
           gh release upload data-latest /tmp/out/live.json --clobber
           echo "live.json published ($(stat -c %s /tmp/out/live.json) bytes)"
