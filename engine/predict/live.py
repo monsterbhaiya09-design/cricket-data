@@ -146,7 +146,7 @@ def phrase(fam, r, sign):
     if fam == 'Career':
         if pd.isna(r.get('career_raw')):
             return 'No T20 history in our data'
-        return f"Career: {r['career_raw']:.0f} pts avg over {r['n_prev']:.0f} T20s" + ('' if up else ' (below this match\'s level)')
+        return f"Career: {r['career_raw']:.0f} pts avg over {r['n_prev']:.0f} T20s" + ('' if up else ' (modest)')
     if fam == 'Format/competition record':
         n = r.get('ev_n'); v = r.get('ev_pts')
         if pd.isna(n) or n == 0:
@@ -215,13 +215,18 @@ def phrase(fam, r, sign):
     if fam == 'Home/away':
         return 'Home ground' if r.get('home', 0) >= 0.5 else 'Away from home'
     if fam == 'Selection (pre-toss)':
-        s5 = r.get('sel5', 0) * 5
-        return f"Played {s5:.0f} of the team's last 5 matches" if s5 >= 1 else "Not in the team's last 5 XIs (may not play)"
+        k = int(round(r.get('sel5', 0) * 5))
+        if up:
+            return (f"In the team's latest XI (played {k} of the last 5)" if r.get('last_lag') == 1
+                    else f"Played {k} of the team's last 5 matches")
+        if k == 0:
+            return "Not in the team's last 5 XIs (may not play)"
+        return f"Missed {5 - k} of the team's last 5 matches (may not play)"
     if fam == 'Rest/days since last match':
         ds = r.get('days_since', 0)
         if pd.isna(ds):
             return 'No previous T20 in our data'
-        return f"Active: last T20 {ds:.0f} days ago" if ds <= 30 else f"Last T20 was {ds:.0f} days ago"
+        return f"Active: last T20 {ds:.0f} days ago" if up else f"Last T20 was {ds:.0f} days ago"
     if fam == 'Competition level':
         return 'Competition level'
     return fam

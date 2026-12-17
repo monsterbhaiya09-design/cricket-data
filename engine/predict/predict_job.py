@@ -20,7 +20,18 @@ BACKTEST = {'best_xi_hits': 6.5, 'captain_top3': 0.33, 'random_xi_hits': 5.4, 'f
             'calibration_ece': 0.008, 'matches': 1000, 'pre_toss_xi_hits': 5.7}
 
 
+CODES = {'Adelaide Strikers': 'STR', 'Brisbane Heat': 'HEA', 'Hobart Hurricanes': 'HUR', 'Melbourne Renegades': 'REN',
+         'Melbourne Stars': 'STA', 'Perth Scorchers': 'SCO', 'Sydney Sixers': 'SIX', 'Sydney Thunder': 'THU',
+         'Chennai Super Kings': 'CSK', 'Mumbai Indians': 'MI', 'Royal Challengers Bengaluru': 'RCB', 'Kolkata Knight Riders': 'KKR',
+         'Delhi Capitals': 'DC', 'Punjab Kings': 'PBKS', 'Rajasthan Royals': 'RR', 'Sunrisers Hyderabad': 'SRH',
+         'Lucknow Super Giants': 'LSG', 'Gujarat Titans': 'GT', 'India': 'IND', 'Australia': 'AUS', 'England': 'ENG',
+         'South Africa': 'SA', 'New Zealand': 'NZ', 'Pakistan': 'PAK', 'Sri Lanka': 'SL', 'West Indies': 'WI',
+         'Bangladesh': 'BAN', 'Afghanistan': 'AFG', 'Zimbabwe': 'ZIM', 'Ireland': 'IRE'}
+
+
 def short_name(t):
+    if t in CODES:
+        return CODES[t]
     w = [x for x in t.replace('-', ' ').split() if x[0].isalpha()]
     return ''.join(x[0] for x in w).upper()[:4] if len(w) >= 2 else t[:3].upper()
 
@@ -118,9 +129,13 @@ def main():
                     stats['by_method'][how] = stats['by_method'].get(how, 0) + 1
         else:
             mdate = pd.Timestamp(f['start'][:10])
+            ev = pred.fp[(pred.fp.event == f['event']) & (pred.fp.mdate < mdate) & pred.fp.team.isin(f['teams'])] \
+                if f.get('team_type') == 'club' else pred.fp.iloc[0:0]
+            last_team = ev.sort_values('mdate').groupby('player_id').team.last().to_dict()
             for t in f['teams']:
                 pool = pred.recent_pool(t, mdate)
-                players[t] = [{'name': disp.get(pid) or cs_names.get(pid, pid), 'pid': pid, 'role': None} for pid in pool]
+                players[t] = [{'name': disp.get(pid) or cs_names.get(pid, pid), 'pid': pid, 'role': None} for pid in pool
+                              if last_team.get(pid, t) == t]
         if any(len(players.get(t, [])) < 11 for t in f['teams']) and lineup != 'recent':
             # thin squad from the API: top up with recent XI regulars
             mdate = pd.Timestamp(f['start'][:10])
