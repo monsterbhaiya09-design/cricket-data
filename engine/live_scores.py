@@ -100,14 +100,31 @@ def split_team(s):
     return (m.group(1).strip(), m.group(2).strip()) if m else ((s or '').strip(), '')
 
 
+def fix_fmt(d):
+    """CricketData sometimes tags 50-over games 't20' or leaves matchType empty: trust the name / overs bowled."""
+    name = f"{d.get('name') or ''} {d.get('series') or ''}"
+    fmt = d.get('fmt') or ''
+    if re.search(r'\bTest\b', name) or '&' in ''.join(t.get('score') or '' for t in d['teams']):
+        fmt = 'test' if re.search(r'\bTest\b', name) or fmt == 'test' else fmt
+    elif re.search(r'\bODI\b|One[- ]Day|World Cup Qualifier|50[- ]over', name, re.I) and not re.search(r'T20', name):
+        fmt = 'odi'
+    elif re.search(r'T20|T10|Hundred', name):
+        fmt = fmt or 't20'
+    overs = [float(x) for t in d['teams'] for x in re.findall(r'\((\d+(?:\.\d)?)\)', t.get('score') or '')]
+    if fmt in ('t20', '') and overs and max(overs) > 20.5:
+        fmt = 'odi' if max(overs) <= 50 else 'test'
+    d['fmt'] = fmt
+    return d
+
+
 def from_cricscore(m):
     t1, s1 = split_team(m.get('t1')); t2, s2 = split_team(m.get('t2'))
     ms = (m.get('ms') or '').lower()
     ms = 'live' if ms == 'live' else 'result' if ms == 'result' else 'fixture'
-    return dict(id=m.get('id'), series=m.get('series') or '', fmt=(m.get('matchType') or '').lower(), start=(m.get('dateTimeGMT') or '') + 'Z',
+    return fix_fmt(dict(id=m.get('id'), series=m.get('series') or '', fmt=(m.get('matchType') or '').lower(), start=(m.get('dateTimeGMT') or '') + 'Z',
                 ms=ms, status=m.get('status') or '',
                 teams=[dict(name=t1, short=s1, img=m.get('t1img'), score=m.get('t1s') or ''),
-                       dict(name=t2, short=s2, img=m.get('t2img'), score=m.get('t2s') or '')])
+                       dict(name=t2, short=s2, img=m.get('t2img'), score=m.get('t2s') or '')]))
 
 
 def _ov(o):
@@ -128,8 +145,8 @@ def from_current(m):
     ms = 'fixture' if not m.get('matchStarted') else ('result' if m.get('matchEnded') else 'live')
     parts = [x.strip() for x in m.get('name', '').split(',')]
     series = ', '.join(parts[2:]) if len(parts) >= 3 else (parts[-1] if len(parts) == 2 else '')
-    return dict(id=m.get('id'), series=series, name=m.get('name'), fmt=(m.get('matchType') or '').lower(), start=(m.get('dateTimeGMT') or '') + 'Z',
-                ms=ms, status=m.get('status') or '', venue=m.get('venue'), teams=out)
+    return fix_fmt(dict(id=m.get('id'), series=series, name=m.get('name'), fmt=(m.get('matchType') or '').lower(), start=(m.get('dateTimeGMT') or '') + 'Z',
+                ms=ms, status=m.get('status') or '', venue=m.get('venue'), teams=out))
 
 
 # ------------------------------------------------------------------ main
