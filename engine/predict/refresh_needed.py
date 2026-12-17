@@ -22,7 +22,7 @@ if not last.get('discovered') or now - P(last['discovered']) > dt.timedelta(hour
     why.append('fixture list older than 20 h')
 for f in fx.values():
     t0 = P(f['start'])
-    if f.get('match_ended') or t0 < now - dt.timedelta(hours=1):
+    if f.get('manual') or f.get('match_ended') or t0 < now - dt.timedelta(hours=1):
         continue
     if t0 - dt.timedelta(minutes=75) <= now <= t0 + dt.timedelta(minutes=40) and not f.get('xi') and f.get('status_checks', 0) < 5 \
             and not (f.get('toss') and (f.get('post_toss_squad_done') or learn.get('post_toss_squad_useful') is False)):

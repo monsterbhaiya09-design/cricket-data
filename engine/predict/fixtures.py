@@ -213,6 +213,36 @@ class Fixtures:
                     team_img={ti.get('name'): ti.get('img') for ti in m.get('teamInfo') or []},
                     team_short={ti.get('name'): ti.get('shortname') for ti in m.get('teamInfo') or []})
 
+    def add_manual(self, path):
+        """fixtures typed in by hand (manual_fixtures.json: [{series, teams:[a,b], start (UTC ISO), venue}]) - used when the
+        API key is missing or a league is not in the API; dropped when the API lists the same match."""
+        try:
+            rows = json.load(open(path))
+        except Exception:
+            return
+        now = now_utc(); n = 0
+        api = [f for f in self.fx.values() if not f.get('manual')]
+        for r in rows:
+            t0 = parse_gmt(r.get('start', ''))
+            if not t0 or not (now - dt.timedelta(hours=5) <= t0 <= now + dt.timedelta(days=self.days)):
+                continue
+            ev, tier = classify(r.get('series', ''))
+            mid = 'manual-' + t0.strftime('%Y%m%d%H%M') + '-' + norm(r['teams'][0]).replace(' ', '')[:12] + '-' + norm(r['teams'][1]).replace(' ', '')[:12]
+            dup = any(sorted(f['teams']) == sorted(self.known.team(t, ev) or t for t in r['teams'])
+                      and abs((parse_gmt(f['start']) - t0).total_seconds()) < 12 * 3600 for f in api)
+            if dup:
+                self.fx.pop(mid, None); continue
+            m = dict(id=mid, name=r.get('name') or f"{r['teams'][0]} vs {r['teams'][1]}, {r.get('series', '')}", matchType='t20',
+                     dateTimeGMT=t0.strftime('%Y-%m-%dT%H:%M:%S'), venue=r.get('venue'), teams=r['teams'], teamInfo=[])
+            rec = self._mk(m, r.get('series', ''), None, ev, tier)
+            if rec is None:
+                continue
+            rec['manual'] = True
+            old = self.fx.get(mid, {})
+            self.fx[mid] = {**old, **rec}; n += 1
+        if n:
+            self.log.append(f'manual fixtures: {n} in window')
+
     def prune(self):
         now = now_utc()
         for k in list(self.fx):
@@ -254,7 +284,7 @@ class Fixtures:
     def fetch_squads(self, reserve=24):
         """one squad per match (series_squad covers every match of a series when the plan allows it)."""
         prio = {'IPL': 0, 'T20I_full': 1, 'major': 2, 'T20I_assoc': 3}
-        todo = [f for f in self.upcoming() if not f.get('squads') and not f.get('match_started')]
+        todo = [f for f in self.upcoming() if not f.get('squads') and not f.get('match_started') and not f.get('manual')]
         todo.sort(key=lambda f: (prio.get(f['tier'], 9), f['start']))
         done_series = {}
         for f in todo:
@@ -307,7 +337,7 @@ class Fixtures:
     def update_toss(self):
         n = 0
         for f in self.upcoming():
-            if f.get('xi') or not self.toss_window(f) or not self.api.enabled:
+            if f.get('manual') or f.get('xi') or not self.toss_window(f) or not self.api.enabled:
                 continue
             if f.get('status_checks', 0) >= 5:
                 continue

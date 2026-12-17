@@ -58,6 +58,7 @@ def main():
     if a.mode == 'refresh':
         fx.fetch_squads(reserve=12)   # squads announced since the morning
         fx.update_toss()
+    fx.add_manual(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'manual_fixtures.json'))
     fx.save(); api.save()
     ups = fx.upcoming()
     print('\n'.join(fx.log))

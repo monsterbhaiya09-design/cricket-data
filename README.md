@@ -14,7 +14,7 @@ Pipeline: `engine/ingest.py` → `engine/update.py` → `engine/stats.py` → `e
 
 - `predictions.json` on the same release: upcoming men's T20 matches (T20I + IPL/BBL/PSL/CPL/SA20/ILT20/MLC/BPL/LPL/Blast/Super Smash, next ~3 days) with per-player expected Dream11 (classic T20) points, chance of 50+ points, Best XI with captain/vice-captain and the top factors behind each number.
 - Code: `engine/predict/` (point-in-time features → LightGBM, retrained weekly; fixtures, squads, toss from CricketData.org). Daily run inside `daily.yml`; `predict_refresh.yml` re-checks squads and the toss/playing XI on match days (every 30 min, no API calls unless a match is close).
-- Needs the repository secret `CRICKETDATA_API_KEY` (free CricketData.org key, ~100 credits/day; the jobs stay under 88). Without it nothing breaks: no new fixtures are fetched.
+- Needs the repository secret `CRICKETDATA_API_KEY` (free CricketData.org key, ~100 credits/day; the jobs stay under 88). Without it nothing breaks: no API calls are made, and only fixtures typed into `engine/predict/manual_fixtures.json` (official schedule; squads = each team's recent XIs) are predicted. Manual entries are dropped automatically when the API lists the same match.
 - Walk-forward backtest (last 1,000 men's T20 matches, post-toss): Best XI hits 6.5 of the actual top 11 (random 5.4), actual top scorer among our top-3 captain picks 33%. Fantasy points are very noisy: this is information, not betting advice.
 
 ## Credits and licences
