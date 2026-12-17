@@ -79,6 +79,40 @@ def match_context(fp, f, pids):
     return out
 
 
+_DL = None
+
+
+def team_compare(fp, teams, mdate, styles, n=10):
+    """Team phase profile from each team's last n men's T20s before mdate (Cricsheet ball-by-ball):
+    bat = runs per over scored in powerplay (1-6) / middle (7-15) / death (16-20); bowl = runs per over conceded;
+    pace / spin = [economy, share of wickets] of the team's own bowlers. Small: ~120 B per match."""
+    global _DL
+    if _DL is None:
+        OUT = os.environ.get('PREDICT_DIR', '/tmp/predict')
+        _DL = pd.read_parquet(f'{OUT}/dl.parquet', columns=['match_id', 'mdate', 'gender', 'batter_id', 'bowler_id', 'ball', 'runs', 'bwk', 'over'])
+        _DL = _DL[_DL.gender == 'male']; _DL['mdate'] = pd.to_datetime(_DL.mdate)
+    spin = set(styles[styles.bowl_type.isin(['off_spin', 'leg_spin', 'left_arm_orthodox', 'left_wrist_spin', 'spin_other'])].player_id)
+    pace = set(styles[styles.bowl_type.eq('pace')].player_id)
+    out = []
+    for t in teams:
+        mids = fp[(fp.team == t) & (fp.mdate < mdate)].drop_duplicates('match_id').sort_values('mdate').match_id.tail(n)
+        if not len(mids):
+            out.append(None); continue
+        side = fp[fp.match_id.isin(mids)][['match_id', 'player_id', 'team']]
+        x = _DL[_DL.match_id.isin(mids)].merge(side.rename(columns={'player_id': 'batter_id', 'team': 'bt'}), on=['match_id', 'batter_id'], how='left')
+        x['ph'] = np.select([x.over < 6, x.over < 15], [0, 1], 2)
+        def rpo(d):
+            return [round(float(6 * g.runs.sum() / max(g.ball.sum(), 1)), 2) for _, g in d.groupby('ph')] if len(d) else []
+        bat, bowl = x[x.bt == t], x[x.bt != t]
+        def kind(ids):
+            k = bowl[bowl.bowler_id.isin(ids)]
+            if k.ball.sum() < 60:
+                return None
+            return [round(float(6 * k.runs.sum() / max(k.ball.sum(), 1)), 2), round(float(k.bwk.fillna(0).sum() / max(bowl.bwk.fillna(0).sum(), 1)), 3)]
+        out.append(dict(n=int(len(mids)), bat=rpo(bat), bowl=rpo(bowl), pace=kind(pace), spin=kind(spin)))
+    return out
+
+
 def xi_order_ok(fp, players, mdate):
     """True when the announced XI lists look like batting order: per team, Spearman between list position and the
     players' average Cricsheet listing position in their last 5 T20s >= 0.5 (an alphabetical/random list fails)."""
@@ -263,6 +297,10 @@ def main():
         except Exception as e:
             print('combos failed:', f['name'], e)
         toss = f.get('toss')
+        try:
+            tc = team_compare(pred.fp, f['teams'], pd.Timestamp(f['start'][:10]), sty)
+        except Exception as e:
+            tc = None; print('team_compare failed:', e)
         cx = match_context(pred.fp, f, [x['pid'] for x in ps if x['pid']])
         for x in ps:
             if x['pid'] and x['pid'] in cx:
@@ -274,7 +312,7 @@ def main():
             teams=[dict(name=t, api=at, short=f.get('team_short', {}).get(at) or short_name(t), img=f.get('team_img', {}).get(at))
                    for t, at in zip(f['teams'], f['api_teams'])],
             lineup=f['lineup'], variant=f['variant'], toss=dict(winner=toss.get('winner'), choice=toss.get('choice')) if toss else None,
-            started=bool(f.get('match_started')), xi_pts=round(float(d.loc[xi, 'exp_pts'].sum()), 1), players=ps, combos=teams,
+            started=bool(f.get('match_started')), xi_pts=round(float(d.loc[xi, 'exp_pts'].sum()), 1), players=ps, combos=teams, tc=tc,
             model_used=str(d.meta_model.iloc[0]), batting_order=bool(f.get('xi_ordered'))))
     out = dict(schema=SCHEMA, version=int(now_utc().strftime('%Y%m%d%H%M')), generated=now_utc().strftime('%Y-%m-%dT%H:%M:%SZ'),
                data_until=str(pred.last_date.date()), mode=a.mode, api_key=bool(api.key),
