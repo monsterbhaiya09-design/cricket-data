@@ -45,16 +45,19 @@ def infer_role(r):
 
 class Predictor:
     def __init__(self, models_dir, con=None):
+        import glob
         self.m = {}
-        for w in ('post_reg', 'post_clf', 'pre_reg', 'pre_clf'):
-            p = os.path.join(models_dir, f'{w}.txt')
-            if os.path.exists(p):
-                self.m[w] = lgb.Booster(model_file=p)
+        for p in glob.glob(os.path.join(models_dir, '*.txt')):
+            self.m[os.path.basename(p)[:-4]] = lgb.Booster(model_file=p)
         self.con = con or F.con_()
         fp, ctx, sty = F.load_inputs(self.con)
         self.S = F.build_states(self.con, fp, ctx, sty)
         self.fp = self.S['fp']
         self.last_date = self.fp.mdate.max()
+
+    def regs(self, variant):
+        r = [self.m[k] for k in sorted(self.m) if k.startswith(f'{variant}_reg_s')]
+        return r or [self.m[f'{variant}_reg']]   # pre-v2 model dirs
 
     # ------------------------------------------------------------ candidate rows
     def recent_pool(self, team, before):
@@ -77,14 +80,14 @@ class Predictor:
         rows = []
         for ti, (team, opp) in enumerate([(f['teams'][0], f['teams'][1]), (f['teams'][1], f['teams'][0])]):
             pool = self.recent_pool(team, mdate)
-            for p in f['players'][team]:
+            for k, p in enumerate(f['players'][team]):
                 pid = p.get('pid') or ('x_' + hashlib.md5((p.get('api_id') or p['name']).encode()).hexdigest()[:8])
                 s = pool.get(pid, {'sel5': 0.0, 'last_lag': np.nan})
                 rows.append(dict(match_id=mid, mdate=mdate, player_id=pid, team=team, opp=opp, fmt=f['fmt'], event=f['event'],
                                  venue_key=f.get('venue_key') or 'unknown|unknown', sel5=s['sel5'], last_lag=s['last_lag'],
                                  played=1.0, pts=0.0, pts_bat=0.0, pts_bowl=0.0, pts_field=0.0, runs=0.0, bowl_wkts=0.0,
                                  balls_bowled=0.0, balls_faced=0.0, meta_name=p['name'], meta_role=api_role(p.get('role')), meta_api_id=p.get('api_id'),
-                                 meta_ti=ti, meta_mapped=bool(p.get('pid'))))
+                                 meta_ti=ti, meta_mapped=bool(p.get('pid')), xi_pos=float(k) if f.get('xi_ordered') else np.nan))
         return pd.DataFrame(rows)
 
     def ctx_row(self, f):
@@ -117,13 +120,19 @@ class Predictor:
             d.index = base.index
             d = pd.concat([d, meta], axis=1)
             d = prep(d)
-            reg, clf = self.m[f'{variant}_reg'], self.m[f'{variant}_clf']
-            X = d[reg.feature_name()].astype(float)
-            d['exp_pts'] = reg.predict(X)
-            d['p50'] = clf.predict(d[clf.feature_name()].astype(float))
-            contrib = reg.predict(X, pred_contrib=True)
+            # post-toss with a usable batting order -> lean + announced XI position model ('post_ord')
+            use_ord = variant == 'post' and d.xi_pos.notna().all() and any(k.startswith('post_ord_reg') for k in self.m)
+            regs = self.regs('post_ord' if use_ord else variant)
+            X = d[regs[0].feature_name()].astype(float)
+            d['exp_pts'] = np.mean([r.predict(d[r.feature_name()].astype(float)) for r in regs], axis=0)
+            d['meta_model'] = 'post_ord' if use_ord else variant
+            for k, col in (('clf', 'p50'), ('lt15', 'p_lt15'), ('p30', 'p30'), ('q90', 'q90')):
+                b = self.m.get(f'{variant}_{k}')
+                d[col] = b.predict(d[b.feature_name()].astype(float)) if b is not None else np.nan
+            d['banker'] = d.p30 - d.p_lt15
+            contrib = regs[0].predict(X, pred_contrib=True)
             d['meta_base'] = contrib[:, -1]
-            cdf = pd.DataFrame(contrib[:, :-1], columns=reg.feature_name(), index=d.index)
+            cdf = pd.DataFrame(contrib[:, :-1], columns=regs[0].feature_name(), index=d.index)
             d['meta_drivers'] = [drivers(d.loc[i], cdf.loc[i], variant) for i in d.index]
             for f in fs:
                 res[f['id']] = d[d.match_id == 'live_' + f['id']].copy()
@@ -155,7 +164,7 @@ def phrase(fam, r, sign):
     if fam == 'Role/batting position':
         if pd.notna(bb) and bb >= 12:
             return f"Main bowling option: ~{bb / 6:.1f} overs a match" if up else f"Bowls only ~{bb / 6:.1f} overs a match"
-        pos = r.get('pos_last5')
+        pos = r.get('xi_pos') if pd.notna(r.get('xi_pos')) else r.get('pos_last5')
         if pd.isna(pos):
             return 'Role unclear (little recent data)'
         k = pos + 1

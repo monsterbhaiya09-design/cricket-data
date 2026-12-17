@@ -90,6 +90,21 @@ FEATURES = {
     'tier_code': ('Competition level', 'competition tier'),
     'is_t20i': ('Competition level', 'T20 international'),
     'days_since': ('Rest/days since last match', 'days since last match'),
+    # v2 role / experience features (2026-12-18)
+    'ev_pts_k20': ('Format/competition record', 'avg pts in this competition (shrunk K=20 toward career)'),
+    'bb_last1': ('Role/batting position', 'balls bowled in last match'),
+    'bb_last3': ('Role/batting position', 'balls bowled per match, last 3'),
+    'pos_last1': ('Role/batting position', 'batting position in last match'),
+    'pos_last3': ('Role/batting position', 'avg batting position, last 3'),
+    'bowled4_rate5': ('Role/batting position', 'share of last 5 matches with a full 4 overs'),
+    'keeper_recent': ('Role/batting position', 'kept wicket recently (stumping in last 10)'),
+    'imp_rate10': ('Role/batting position', 'impact-sub rate, last 10'),
+    'team12': ('Role/batting position', 'impact-player rule in force (12-man list)'),
+    'debut': ('Experience', 'debut (no T20 history)'),
+    'lowexp': ('Experience', 'fewer than 5 T20s'),
+    'is_assoc': ('Competition level', 'associate T20I'),
+    'top_x_par': ('Venue: pitch', 'top-order batter x venue par'),
+    'xi_pos': ('Role/batting position', 'position in the announced XI (post-toss batting order)'),
     'sel5': ('Selection (pre-toss)', 'played in how many of last 5 team matches'),
     'last_lag': ('Selection (pre-toss)', 'how many team matches since he last played'),
 }
@@ -97,11 +112,26 @@ POST_ONLY = {'toss_won', 'bat_first'}
 TIERS = ['T20I_assoc', 'other_league', 'domestic_ind', 'major', 'T20I_full', 'IPL']
 
 
+# v2.0 'lean' model (reports/final_model.md): near-zero families removed (venue par/pace-spin, PvP, own venue,
+# vs-team record, home/away, rest, competition level, selection regularity, vs bowler/batter type) - they stay as display context.
+LEAN = ['form3', 'form5', 'form10', 'form_ewm', 'form365', 'form_vs_career', 'runs_form10', 'wkts_form10', 'pts_sd10',
+        'career_pts', 'career_pts_bat', 'career_pts_bowl', 'career_pts_field', 'perf50_rate', 'bat_avg', 'bat_sr', 'bowl_econ',
+        'wkts_pm', 'bowl_sr_wkt', 'n_prev', 'fmt_pts', 'ev_pts_k20', 'opp_conceded10', 'opp_scored10', 'opp_win10',
+        'team_scored10', 'team_win10', 'opp_attack_econ_idx', 'opp_attack_wkt_idx', 'opp_bat_outpct', 'opp_bat_sr',
+        'pos_last5', 'pos_rank', 'balls_faced_pm', 'balls_bowled_pm', 'balls_bowled_last5', 'bowl_frac', 'exp_bowl_share',
+        'bowl_rank', 'wk_flag', 'catches_pm', 'is_spinner', 'is_pacer', 'left_bat', 'pp_bat_share', 'death_bat_share',
+        'pp_bowl_share', 'death_bowl_share', 'toss_won', 'bat_first', 'bb_last1', 'bb_last3', 'pos_last1', 'pos_last3',
+        'bowled4_rate5', 'keeper_recent', 'imp_rate10', 'team12', 'debut', 'lowexp', 'is_assoc', 'top_x_par']
+SEEDS = 5   # seed-averaged LightGBM (stabilises picks; measured rho +0.003, C/VC pts +4.8 vs one seed)
+
+
 def feats(variant):
-    f = [k for k in FEATURES]
-    if variant == 'pre':
-        f = [k for k in f if k not in POST_ONLY]
-    return f
+    """post = lean (62); post_ord = lean + announced XI position; pre = lean without toss + selection regularity"""
+    if variant == 'post':
+        return list(LEAN)
+    if variant == 'post_ord':
+        return list(LEAN) + ['xi_pos']
+    return [k for k in LEAN if k not in POST_ONLY] + ['sel5', 'last_lag']
 
 
 def prep(df):

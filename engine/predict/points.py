@@ -30,7 +30,7 @@ def build(con):
     R = RULES
     con.execute("""create or replace temp table tm as
       select m.match_id, m.mdate, m.fmt, m.gender, m.event, m.team_type, n.venue_key,
-             n.team1_c, n.team2_c, n.winner_c, n.toss_winner_c, m.toss_decision, m.team1, m.team2
+             n.team1_c, n.team2_c, n.winner_c, n.toss_winner_c, m.toss_decision, m.team1, m.team2, m.result
       from matches m join match_norm n using(match_id)
       where m.fmt in ('T20I','T20') and coalesce(m.event,'') not ilike '%hundred%' and m.overs=20""")
     con.execute("""create or replace temp table d as select d.* from deliveries d join tm using(match_id)

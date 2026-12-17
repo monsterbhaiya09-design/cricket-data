@@ -16,8 +16,14 @@ from fixtures import Fixtures, Known, parse_gmt, now_utc
 from namemap import NameMapper
 
 SCHEMA = 1
-BACKTEST = {'best_xi_hits': 6.5, 'captain_top3': 0.33, 'random_xi_hits': 5.4, 'form_xi_hits': 6.2, 'spearman': 0.28,
-            'calibration_ece': 0.008, 'matches': 1000, 'pre_toss_xi_hits': 5.7}
+# v2.0 measured numbers (reports/final_model.md; walk-forward, last 987 decided men's T20s, model retrained before each block of 250)
+BACKTEST = {'best_xi_hits': 6.55, 'best_xi_hits_se': 0.04, 'captain_top3': 0.32, 'captain_top1': 0.13, 'random_xi_hits': 5.5,
+            'form_xi_hits': 6.2, 'spearman': 0.29, 'matches': 987, 'pre_toss_xi_hits': 6.3, 'with_batting_order_rho': 0.30,
+            'pct_8plus': 0.22, 'pct_9plus': 0.06, 'ceiling_hits': 7.2,
+            'banker_top3_30plus': 0.71, 'banker_top3_50plus': 0.50, 'avg_player_30plus': 0.51, 'avg_player_50plus': 0.32,
+            'banker_top3_flop15': 0.17, 'avg_player_flop15': 0.31,
+            'combo20_best_share': 0.81, 'combo20_ge80': 0.60, 'combo20_best_hits': 8.0, 'combo10_best_share': 0.79,
+            'combo5_best_share': 0.76, 'random20_best_share': 0.77, 'random20_ge80': 0.31, 'single_share': 0.69}
 
 
 CODES = {'Adelaide Strikers': 'STR', 'Brisbane Heat': 'HEA', 'Hobart Hurricanes': 'HUR', 'Melbourne Renegades': 'REN',
@@ -71,6 +77,18 @@ def match_context(fp, f, pids):
              'n': int(len(x))}
         out[pid] = {k: v for k, v in d.items() if v is not None}
     return out
+
+
+def xi_order_ok(fp, players, mdate):
+    """True when the announced XI lists look like batting order: per team, Spearman between list position and the
+    players' average Cricsheet listing position in their last 5 T20s >= 0.5 (an alphabetical/random list fails)."""
+    from scipy.stats import spearmanr
+    h = fp[fp.mdate < mdate].sort_values('mdate').groupby('player_id').tail(5).groupby('player_id').order_listed.mean()
+    for t, pl in players.items():
+        x = [(k, h.get(p.get('pid'))) for k, p in enumerate(pl) if p.get('pid') in h.index]
+        if len(pl) < 11 or len(x) < 8 or spearmanr([a for a, _ in x], [b for _, b in x]).correlation < 0.5:
+            return False
+    return True
 
 
 def update_history(state, matches):
@@ -201,6 +219,7 @@ def main():
             print('skip (no players):', f['name']); continue
         g = dict(f); g['players'] = players; g['lineup'] = lineup
         g['variant'] = 'post' if lineup == 'confirmed' else 'pre'
+        g['xi_ordered'] = bool(lineup == 'confirmed' and xi_order_ok(pred.fp, players, pd.Timestamp(f['start'][:10])))
         fixtures.append(g)
     if new_rows:
         nr = pd.DataFrame(new_rows)
@@ -219,12 +238,30 @@ def main():
         d['role'] = [r if isinstance(r, str) else infer_role(row) for r, (_, row) in zip(d.meta_role, d.iterrows())]
         xi = best_xi(d)
         cap = xi[:2]
+        d = d.sort_values('exp_pts', ascending=False)
+        bank = d.banker.rank(ascending=False, method='first') if d.banker.notna().any() else pd.Series(99, index=d.index)
+        ups = d.q90.rank(ascending=False, method='first') if d.q90.notna().any() else pd.Series(99, index=d.index)
         ps = []
-        for i, r in d.sort_values('exp_pts', ascending=False).iterrows():
+        for i, r in d.iterrows():
             pid = r['player_id'] if not str(r['player_id']).startswith('x_') else None
-            ps.append(dict(n=r['meta_name'], t=int(r['meta_ti']), r=r['role'], ri=not isinstance(r['role_api'], str), x=round(float(r['exp_pts']), 1),
-                           p=int(round(100 * float(r['p50']))), xi=i in xi, c='C' if cap and i == cap[0] else ('VC' if len(cap) > 1 and i == cap[1] else None),
-                           pid=pid, h=bool(pd.notna(r.get('career_raw'))), m=int(r.get('n_prev') or 0), d=r['meta_drivers']))
+            o = dict(n=r['meta_name'], t=int(r['meta_ti']), r=r['role'], ri=not isinstance(r['role_api'], str), x=round(float(r['exp_pts']), 1),
+                     p=int(round(100 * float(r['p50']))), xi=i in xi, c='C' if cap and i == cap[0] else ('VC' if len(cap) > 1 and i == cap[1] else None),
+                     pid=pid, h=bool(pd.notna(r.get('career_raw'))), m=int(r.get('n_prev') or 0), d=r['meta_drivers'])
+            if pd.notna(r.get('p30')):
+                o.update(p3=int(round(100 * float(r['p30']))), lo=int(round(100 * float(r['p_lt15']))), u=round(float(r['q90'])))
+                if bank[i] <= 3:
+                    o['bk'] = int(bank[i])
+                if ups[i] <= 3:
+                    o['up'] = int(ups[i])
+            ps.append(o)
+        teams = []
+        try:
+            import combos as CB
+            T = CB.build(d.exp_pts.values, (d.bb_last3.fillna(0) >= 6).astype(int).values, list(d.role), d.meta_ti.astype(int).values,
+                         n_teams=20, seed=int(hashlib.md5(f['id'].encode()).hexdigest()[:6], 16), variant=f['variant'])
+            teams = [dict(p=t['p'], c=t['c'], v=t['vc'], l=t['label'][0], x=t['exp'], h=t['p90'], f=t['p25']) for t in T]
+        except Exception as e:
+            print('combos failed:', f['name'], e)
         toss = f.get('toss')
         cx = match_context(pred.fp, f, [x['pid'] for x in ps if x['pid']])
         for x in ps:
@@ -237,10 +274,11 @@ def main():
             teams=[dict(name=t, api=at, short=f.get('team_short', {}).get(at) or short_name(t), img=f.get('team_img', {}).get(at))
                    for t, at in zip(f['teams'], f['api_teams'])],
             lineup=f['lineup'], variant=f['variant'], toss=dict(winner=toss.get('winner'), choice=toss.get('choice')) if toss else None,
-            started=bool(f.get('match_started')), xi_pts=round(float(d.loc[xi, 'exp_pts'].sum()), 1), players=ps))
+            started=bool(f.get('match_started')), xi_pts=round(float(d.loc[xi, 'exp_pts'].sum()), 1), players=ps, combos=teams,
+            model_used=str(d.meta_model.iloc[0]), batting_order=bool(f.get('xi_ordered'))))
     out = dict(schema=SCHEMA, version=int(now_utc().strftime('%Y%m%d%H%M')), generated=now_utc().strftime('%Y-%m-%dT%H:%M:%SZ'),
                data_until=str(pred.last_date.date()), mode=a.mode, api_key=bool(api.key),
-               model=dict(name='LightGBM (Dream11 classic T20 points)', backtest=BACKTEST,
+               model=dict(name='LightGBM x5 seeds, lean v2.0 (Dream11 classic T20 points)', version='2.0', backtest=BACKTEST,
                           trained_until=json.load(open(os.path.join(a.models, 'meta.json'))).get('post_reg', {}).get('trained_until')
                           if os.path.exists(os.path.join(a.models, 'meta.json')) else None),
                matches=matches)

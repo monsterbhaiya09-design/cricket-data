@@ -26,7 +26,8 @@ if [ "$MODE" = "daily" ]; then
   if gh release download data-latest -p models.tar.gz -D $DL --clobber 2>/dev/null; then
     tar xzf $DL/models.tar.gz -C $MD
     AGE=$(python -c "import json,datetime as d;m=json.load(open('$MD/meta.json'));t=d.datetime.strptime(m['post_reg']['fitted_at'],'%Y-%m-%dT%H:%MZ');print((d.datetime.utcnow()-t).days)" 2>/dev/null || echo 99)
-    echo "model age: $AGE days"; [ "$AGE" -ge 7 ] && RETRAIN=1
+    MV=$(python -c "import json;print(json.load(open('$MD/meta.json')).get('version',''))" 2>/dev/null || echo "")
+    echo "model age: $AGE days, version: ${MV:-old}"; [ "$AGE" -ge 7 ] && RETRAIN=1; [ "$MV" != "2.0" ] && RETRAIN=1
   else RETRAIN=1; fi
   if [ "$RETRAIN" = "1" ]; then
     echo "== retraining models (weekly)"
@@ -35,6 +36,7 @@ if [ "$MODE" = "daily" ]; then
       for r in "2014 2020" "2021 2023" "2024 2099"; do python features.py mu post $r; done
       for r in "2014 2018" "2019 2021" "2022 2024" "2025 2099"; do python features.py mu pre $r; done
       python features.py join post; python features.py join pre
+      rm -f $MD/*.txt $MD/meta.json
       python train.py $MD )
     tar czf $DL/models.tar.gz -C $MD .
   fi

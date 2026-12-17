@@ -103,6 +103,13 @@ def build_states(con, fp, ctx, sty):
     fp['bat_pos'] = fp.order_listed.astype(float)
     fp['dismissed_f'] = fp.dismissed.astype(float)
     fp['bowl_wkts'] = fp.wkts.astype(float)
+    # 12-man lists (impact player): Cricsheet lists the odd player first -> adjusted position (sub = 9)
+    nlist = fp.groupby(['match_id', 'team']).player_id.transform('size')
+    fp['team12'] = (nlist == 12).astype(float)
+    fp['imp'] = ((nlist == 12) & (fp.order_listed == 0)).astype(float)
+    fp['pos_adj'] = np.where(nlist == 12, np.where(fp.order_listed == 0, 9, fp.order_listed - 1), fp.order_listed).astype(float)
+    fp['bat_pos_eff'] = np.where(fp.batted == 1, fp.pos_adj, np.maximum(fp.pos_adj, 8)).astype(float)
+    fp['four'] = (fp.balls_bowled >= 24).astype(float)
 
     log('# ---------------- player running state')
     # ---------------- player running state ----------------
@@ -122,6 +129,14 @@ def build_states(con, fp, ctx, sty):
     st2['balls_bowled_last5'] = g['balls_bowled'].transform(lambda s: s.rolling(5, min_periods=1).mean())
     st2['pts_sd10'] = g['pts'].transform(lambda s: s.rolling(10, min_periods=3).std())
     st2['last_date'] = fps['mdate']
+    # v2 role features (inclusive rolling here; asof() attaches them strictly before the match date)
+    st2['bb_last1'] = fps['balls_bowled'].astype(float)
+    st2['bb_last3'] = g['balls_bowled'].transform(lambda s: s.rolling(3, min_periods=1).mean())
+    st2['pos_last1'] = fps['bat_pos_eff']
+    st2['pos_last3'] = g['bat_pos_eff'].transform(lambda s: s.rolling(3, min_periods=1).mean())
+    st2['bowled4_rate5'] = g['four'].transform(lambda s: s.rolling(5, min_periods=1).mean())
+    st2['keeper_recent'] = (g['stumpings'].transform(lambda s: s.rolling(10, min_periods=1).sum()) > 0).astype(float)
+    st2['imp_rate10'] = g['imp'].transform(lambda s: s.rolling(10, min_periods=1).mean())
     st2 = st2.groupby(['player_id', 'mdate'], sort=False).tail(1)
     log('# rolling 365-day')
     # rolling 365-day mean (time based)
@@ -152,6 +167,8 @@ def build_states(con, fp, ctx, sty):
     tst['team_conceded10'] = gt['conceded'].transform(lambda s: s.rolling(10, min_periods=1).mean())
     tst['team_win10'] = gt['won'].transform(lambda s: s.rolling(10, min_periods=1).mean())
     tst = tst.groupby(['team', 'mdate']).tail(1)
+    t12 = fp.groupby(['match_id', 'team', 'mdate']).team12.max().reset_index().sort_values(['mdate', 'match_id'])
+    t12 = t12.groupby(['team', 'mdate']).tail(1).rename(columns={'team12': 'team12_last'})[['team', 'mdate', 'team12_last']]
     tv = cum_state(tmr.assign(one=1.0), ['team', 'venue_key'], ['one'], 'tv_')[['team', 'venue_key', 'mdate', 'tv_n']]
     tn = cum_state(tmr.assign(one=1.0), ['team'], ['one'], 'tn_')[['team', 'mdate', 'tn_n']]
     # venue: first-innings par, chase win rate, pace vs spin wickets share
@@ -170,7 +187,7 @@ def build_states(con, fp, ctx, sty):
     vst = vst[['venue_key', 'mdate', 'v_n', 'venue_par', 'venue_spin_share', 'venue_chase_win']]
     ctx2 = ctx.set_index('match_id')
     return dict(fp=fp, ctx=ctx, ctx2=ctx2, sty=sty, st=st, st2=st2, r365=r365, st_fmt=st_fmt, st_ev=st_ev, st_ven=st_ven,
-                st_opp=st_opp, tst=tst, tv=tv, tn=tn, vst=vst)
+                st_opp=st_opp, tst=tst, tv=tv, tn=tn, vst=vst, t12=t12)
 
 
 def attach(name, df, S):
@@ -226,10 +243,16 @@ def attach(name, df, S):
     df['opp_pts_delta'] = df.opp_pts - df.career_pts
     df['opp_pts_raw'] = df.opp_pts_sum / df.opp_n.replace(0, np.nan)
     df['form_vs_career'] = df.form10 - df.career_pts
+    df['ev_pts_k20'] = (df.ev_pts_sum.fillna(0) + 20 * df.career_pts) / (df.ev_n.fillna(0) + 20)
+    df['debut'] = (n == 0).astype(float); df['lowexp'] = (n < 5).astype(float)
+    df['top_x_par'] = (df.pos_last3 <= 2).astype(float) * (df.venue_par - 160)
     df['home_share'] = df.tv_n.fillna(0) / df.tn_n.replace(0, np.nan)
     df['home'] = (df.home_share >= 0.25).astype(float)
     df['tier'] = df.match_id.map(ctx2['tier'])
     df['is_t20i'] = (df.fmt == 'T20I').astype(float)
+    df['is_assoc'] = (df.tier == 'T20I_assoc').astype(float)
+    if 'result' in ctx2:
+        df['nr'] = (df.match_id.map(ctx2['result']) == 'no result').astype(float)
     # styles
     s = sty.set_index('player_id')
     df['bowl_group'] = df.player_id.map(s.bowl_group).fillna('unknown')
@@ -238,6 +261,11 @@ def attach(name, df, S):
     df['left_bat'] = df.player_id.map(s.bat_hand).eq('left').astype(float)
     df['spin_x_venue'] = np.where(df.is_spinner == 1, df.venue_spin_share, np.where(df.is_pacer == 1, 1 - df.venue_spin_share, np.nan))
     if name == 'post':
+        df['team12'] = (df.groupby(['match_id', 'team']).player_id.transform('size') == 12).astype(float)
+        if 'xi_pos' not in df:   # training rows: position in the Cricsheet team sheet (~ batting order)
+            df['xi_pos'] = df.set_index(['match_id', 'player_id']).index.map(S['fp'].set_index(['match_id', 'player_id']).pos_adj.to_dict()) \
+                if 'pos_adj' in S['fp'] else np.nan
+            df['xi_pos'] = df.xi_pos.astype(float)
         tw = df.match_id.map(ctx2.toss_winner_c); bf = df.match_id.map(ctx2.bat_first)
         df['toss_won'] = (tw == df.team).astype(float)
         df['bat_first'] = np.where(bf.isna(), np.nan, (bf == df.team).astype(float))
@@ -247,6 +275,8 @@ def attach(name, df, S):
         df['exp_bowl_share'] = bb / df.assign(b=bb).groupby(['match_id', 'team'])['b'].transform('sum').replace(0, np.nan)
         df['bowl_rank'] = df.assign(b=bb).groupby(['match_id', 'team'])['b'].rank(ascending=False, method='first')
     else:
+        df = asof(df, S['t12'], ['team'], ['team12_last'])
+        df['team12'] = df.team12_last.fillna(0.0)
         w = df.sel5
         df['pos_rank'] = df.groupby(['match_id', 'team'])['pos_last5'].rank(method='first')
         bb = df.balls_bowled_last5.fillna(0) * w
@@ -292,7 +322,7 @@ def main():
     for c in ['pts', 'pts_bat', 'pts_bowl', 'pts_field', 'runs', 'bowl_wkts', 'balls_bowled', 'balls_faced']:
         pre[c] = pre[c].fillna(0.0)
     # sel features for post rows too (how regular the player is)
-    post = post.merge(pool[['match_id', 'player_id', 'sel5', 'last_lag']], on=['match_id', 'player_id'], how='left')
+    post = post.merge(pool[['match_id', 'team', 'player_id', 'sel5', 'last_lag']], on=['match_id', 'team', 'player_id'], how='left')  # team in key: a transferred player sits in both teams' pools (was a dup-row bug)
     post['sel5'] = post.sel5.fillna(0.0)
     out = {}
     for name, df in (('post', post), ('pre', pre)):
