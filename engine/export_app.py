@@ -226,6 +226,14 @@ SC_FROM = f"{_d.year}-{((_d.month - 1) // 3) * 3 + 1:02d}-01"
 sc_new = [r for r in sc_rows if (mdate_of.get(r[0]) or '') >= SC_FROM]
 sc_old = [r for r in sc_rows if (mdate_of.get(r[0]) or '') < SC_FROM]
 print(f"scorecards: {len(sc_new)} in app.db, {len(sc_old)} archive")
+# ---------- venue pace vs spin profile ----------
+vtype_rows = c.execute("""
+select m.venue_key, m.fmt, m.gender, case when s.bowl_type='pace' then 'pace' else 'spin' end kind,
+  count(*) filter (where d.wides=0 and d.noballs=0) balls, sum(d.runs_batter + d.wides + d.noballs)::int runs,
+  count(*) filter (where d.wicket_kind in ('bowled','caught','lbw','stumped','caught and bowled','hit wicket')) wkts,
+  count(distinct d.match_id) n
+from deliveries d join m using(match_id) join sty s on s.player_id=d.bowler_id
+where s.bowl_type is not null group by all""").fetchall()
 players = c.execute("""select pid.pid, pl.player_id, pl.name, pl.short_name, pl.gender, pl.country, pl.teams, pl.bat_hand, pl.bowl_style, pl.bowl_group, pl.matches, pl.last_date::varchar
 from pl join pid using(player_id)""").fetchall()
 last_match = c.execute("select max(mdate)::varchar, count(*) from m").fetchone()
@@ -250,6 +258,7 @@ create table matches(mid text primary key, date text, fmt text, gender text, com
   winner text, result text, margin text, pom text, vid int, inns text, toss text) without rowid;
 create table pvp(bat int, bowl int, fmt text, phase text, balls int, runs int, outs int, dots int, fours int, sixes int, est_sr10 int, est_avg10 int, conf text, last_year int, primary key(bat,bowl,fmt,phase)) without rowid;
 create table scorecard(mid text primary key, sc text);
+create table venue_type(vid int, fmt text, gender text, kind text, balls int, runs int, wkts int, n int);
 create table bat_type(pid int, fmt text, phase text, bowl_group text, balls int, runs int, outs int, dots int, fours int, sixes int, primary key(pid,fmt,phase,bowl_group)) without rowid;
 """)
 s.executemany("insert into players values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -280,6 +289,7 @@ s.executemany("insert into matches values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", 
 s.executemany("insert into pvp values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", pvp_rows)
 s.executemany("insert into bat_type values (?,?,?,?,?,?,?,?,?,?)", type_rows)
 s.executemany("insert into scorecard values (?,?)", sc_new)
+s.executemany("insert into venue_type values (?,?,?,?,?,?,?,?)", [(vid.get(r[0]),) + tuple(r[1:]) for r in vtype_rows if vid.get(r[0])])
 import datetime
 meta = {'built_at': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%MZ'), 'last_match': last_match[0], 'n_matches': str(last_match[1]),
         'n_players': str(len(players)), 'schema': '1', 'sc_from': SC_FROM, 'sc_old': str(len(sc_old)),
@@ -296,6 +306,7 @@ create index h2h_tb on h2h(tb);
 create index matches_date on matches(date desc);
 create index matches_vid on matches(vid, date desc);
 create index vs_vid on venue_stats(vid);
+create index vt_vid on venue_type(vid);
 create index teams_n on teams(n desc);
 analyze;
 """)
