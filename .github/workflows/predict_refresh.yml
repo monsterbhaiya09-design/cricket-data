@@ -1,0 +1,41 @@
+name: predict-refresh
+# Match-day refresh of predictions.json: squads announced during the day, toss + playing XI ~30 min before start.
+# Runs every 30 min but does nothing (no API calls, ~15 s) unless a tracked match is near its toss or a squad is pending.
+on:
+  schedule:
+    - cron: '5,35 * * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Re-run even if nothing is pending'
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency:
+  group: predict-refresh
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      CRICKETDATA_API_KEY: ${{ secrets.CRICKETDATA_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Need a refresh?
+        id: need
+        run: |
+          if [ -z "$CRICKETDATA_API_KEY" ]; then echo "Secret CRICKETDATA_API_KEY not set - nothing can change, skipping"; echo "needed=0" >> $GITHUB_OUTPUT; exit 0; fi
+          N=$(gh run list -w daily.yml -s in_progress --json databaseId -q 'length' || echo 0)
+          if [ "$N" != "0" ]; then echo "daily-data is running - skipping"; echo "needed=0" >> $GITHUB_OUTPUT; exit 0; fi
+          mkdir -p /tmp/ps
+          gh release download data-latest -p predict_state.tar.gz -D /tmp --clobber && tar xzf /tmp/predict_state.tar.gz -C /tmp/ps || echo "no state yet"
+          if [ "${{ inputs.force }}" = "true" ]; then echo "needed=1" >> $GITHUB_OUTPUT; else python3 engine/predict/refresh_needed.py /tmp/ps | tee -a $GITHUB_OUTPUT; fi
+      - uses: actions/setup-python@v5
+        if: steps.need.outputs.needed == '1'
+        with: { python-version: '3.12' }
+      - name: Refresh predictions
+        if: steps.need.outputs.needed == '1'
+        run: bash engine/predict/ci_predict.sh refresh

@@ -1,0 +1,187 @@
+"""Predictions job (daily 06:00 IST + match-day refresh).
+
+usage: python predict_job.py --mode daily|refresh --state STATE_DIR --models MODELS_DIR --out OUT_DIR
+                             --people people.csv --names names.csv [--force]
+Inputs: {PREDICT_DIR}/fp.parquet, ctx.parquet, dl.parquet (points.py), STYLES parquet, models/*.txt (train.py).
+Writes: OUT/predictions.json (what the app downloads), STATE/player_map.csv (CricketData -> Cricsheet id),
+        STATE/fixtures.json, STATE/usage.json, STATE/last_run.json. Prints CHANGED=1 when predictions changed.
+Without CRICKETDATA_API_KEY: no API calls; already-tracked fixtures are still predicted (recent-XI pool).
+"""
+import os, sys, json, argparse, hashlib, datetime as dt
+import numpy as np, pandas as pd
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cricapi import CricAPI
+from fixtures import Fixtures, Known, parse_gmt, now_utc
+from namemap import NameMapper
+
+SCHEMA = 1
+BACKTEST = {'best_xi_hits': 6.5, 'captain_top3': 0.33, 'random_xi_hits': 5.4, 'form_xi_hits': 6.2, 'spearman': 0.28,
+            'calibration_ece': 0.008, 'matches': 1000, 'pre_toss_xi_hits': 5.7}
+
+
+def short_name(t):
+    w = [x for x in t.replace('-', ' ').split() if x[0].isalpha()]
+    return ''.join(x[0] for x in w).upper()[:4] if len(w) >= 2 else t[:3].upper()
+
+
+def load_map(state):
+    p = os.path.join(state, 'player_map.csv')
+    if os.path.exists(p):
+        return pd.read_csv(p, dtype=str)
+    return pd.DataFrame(columns=['api_id', 'api_name', 'team', 'player_id', 'cs_name', 'method', 'score', 'first_seen'])
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--mode', default='daily'); ap.add_argument('--state', required=True)
+    ap.add_argument('--models', required=True); ap.add_argument('--out', required=True)
+    ap.add_argument('--people', required=True); ap.add_argument('--names', default='')
+    ap.add_argument('--force', action='store_true'); ap.add_argument('--days', type=int, default=3)
+    ap.add_argument('--data-version', default='')
+    a = ap.parse_args()
+    os.makedirs(a.state, exist_ok=True); os.makedirs(a.out, exist_ok=True)
+    OUT = os.environ.get('PREDICT_DIR', '/tmp/predict')
+    ctx = pd.read_parquet(f'{OUT}/ctx.parquet'); ctx['mdate'] = pd.to_datetime(ctx.mdate)
+    api = CricAPI(a.state)
+    fx = Fixtures(a.state, api, Known(ctx), days=a.days)
+    fx.prune()
+    last = {}
+    try:
+        last = json.load(open(os.path.join(a.state, 'last_run.json')))
+    except Exception:
+        pass
+    disc_age = (now_utc() - parse_gmt(last['discovered'])).total_seconds() / 3600 if last.get('discovered') else 1e9
+    if a.mode == 'daily' or disc_age > 20:
+        fx.discover(); last['discovered'] = now_utc().strftime('%Y-%m-%dT%H:%M:%S')
+        fx.fetch_squads(reserve=30 if a.mode == 'daily' else 12)
+    if a.mode == 'refresh':
+        fx.fetch_squads(reserve=12)   # squads announced since the morning
+        fx.update_toss()
+    fx.save(); api.save()
+    ups = fx.upcoming()
+    print('\n'.join(fx.log))
+    print(f'[api] calls this run: {api.calls}; hits today {api.hits_today()} / budget {api.budget}')
+
+    # ------------------------------------------------ change detection (refresh: skip heavy work if nothing new)
+    sig_src = json.dumps([[f['id'], f.get('squad_src'), bool(f.get('xi')), f.get('toss'), f['start']] for f in ups], default=str) + a.data_version
+    sig = hashlib.sha1(sig_src.encode()).hexdigest()[:16]
+    pred_f = os.path.join(a.out, 'predictions.json')
+    if not a.force and last.get('sig') == sig and a.mode == 'refresh':
+        print('no change since last run'); print('CHANGED=0')
+        json.dump(last, open(os.path.join(a.state, 'last_run.json'), 'w'), indent=1)
+        return
+
+    # ------------------------------------------------ players + name mapping
+    fp = pd.read_parquet(f'{OUT}/fp.parquet', columns=['player_id', 'team', 'mdate', 'gender'])
+    fp['mdate'] = pd.to_datetime(fp.mdate)
+    sty = pd.read_parquet(os.environ.get('STYLES'))
+    nm = NameMapper(a.people, a.names, fp, sty)
+    pmap = load_map(a.state)
+    known_ids = {r.api_id: r for r in pmap.itertuples() if isinstance(r.api_id, str)}
+    from live import Predictor, best_xi, infer_role
+    from features import tier as _tier
+    pred = Predictor(a.models)
+    cs_names = nm.cs_name
+    disp = {}
+    if 'source' in sty:
+        w = sty[sty.source.fillna('').str.startswith('wikipedia:')]
+        disp = dict(zip(w.player_id, w.source.str[10:].str.replace(r'\s*\(.*\)$', '', regex=True)))
+    fixtures, stats, new_rows = [], {'players': 0, 'mapped': 0, 'by_method': {}}, []
+    for f in ups:
+        players, lineup = {}, None
+        if f.get('xi') and f.get('squads'):
+            lineup = 'confirmed'
+            for t in f['teams']:
+                sq = {p['name']: p for p in f['squads'].get(t, [])}
+                players[t] = [sq.get(n, {'name': n}) for n in f['xi'][t]]
+        elif f.get('xi'):
+            lineup = 'confirmed'; players = {t: [{'name': n} for n in f['xi'][t]] for t in f['teams']}
+        elif f.get('squads'):
+            lineup = 'squad'; players = {t: list(f['squads'][t]) for t in f['teams']}
+        else:
+            lineup = 'recent'
+        if lineup != 'recent':
+            for t in f['teams']:
+                for p in players[t]:
+                    k = known_ids.get(p.get('api_id')) if p.get('api_id') else None
+                    if k is not None and isinstance(k.player_id, str) and k.team == t:
+                        p['pid'], how = k.player_id, k.method
+                    else:
+                        pid, how, sc = nm.match(p['name'], t)
+                        p['pid'] = pid
+                        new_rows.append(dict(api_id=p.get('api_id') or '', api_name=p['name'], team=t, player_id=pid or '',
+                                             cs_name=cs_names.get(pid, '') if pid else '', method=how, score=sc,
+                                             first_seen=now_utc().strftime('%Y-%m-%d')))
+                    stats['players'] += 1; stats['mapped'] += bool(p.get('pid'))
+                    stats['by_method'][how] = stats['by_method'].get(how, 0) + 1
+        else:
+            mdate = pd.Timestamp(f['start'][:10])
+            for t in f['teams']:
+                pool = pred.recent_pool(t, mdate)
+                players[t] = [{'name': disp.get(pid) or cs_names.get(pid, pid), 'pid': pid, 'role': None} for pid in pool]
+        if any(len(players.get(t, [])) < 11 for t in f['teams']) and lineup != 'recent':
+            # thin squad from the API: top up with recent XI regulars
+            mdate = pd.Timestamp(f['start'][:10])
+            for t in f['teams']:
+                have = {p.get('pid') for p in players[t]}
+                for pid in pred.recent_pool(t, mdate):
+                    if pid not in have and len(players[t]) < 15:
+                        players[t].append({'name': disp.get(pid) or cs_names.get(pid, pid), 'pid': pid})
+        if any(len(players.get(t, [])) == 0 for t in f['teams']):
+            print('skip (no players):', f['name']); continue
+        g = dict(f); g['players'] = players; g['lineup'] = lineup
+        g['variant'] = 'post' if lineup == 'confirmed' else 'pre'
+        fixtures.append(g)
+    if new_rows:
+        nr = pd.DataFrame(new_rows)
+        pmap = pd.concat([pmap, nr]).drop_duplicates(['api_id', 'api_name', 'team'], keep='last')
+        pmap.to_csv(os.path.join(a.state, 'player_map.csv'), index=False)
+    res = pred.predict(fixtures) if fixtures else {}
+
+    # ------------------------------------------------ output JSON
+    matches = []
+    for f in fixtures:
+        d = res.get(f['id'])
+        if d is None or not len(d):
+            continue
+        d = d.copy()
+        d['role_api'] = d['meta_role']
+        d['role'] = [r if isinstance(r, str) else infer_role(row) for r, (_, row) in zip(d.meta_role, d.iterrows())]
+        xi = best_xi(d)
+        cap = xi[:2]
+        ps = []
+        for i, r in d.sort_values('exp_pts', ascending=False).iterrows():
+            pid = r['player_id'] if not str(r['player_id']).startswith('x_') else None
+            ps.append(dict(n=r['meta_name'], t=int(r['meta_ti']), r=r['role'], ri=not isinstance(r['role_api'], str), x=round(float(r['exp_pts']), 1),
+                           p=int(round(100 * float(r['p50']))), xi=i in xi, c='C' if cap and i == cap[0] else ('VC' if len(cap) > 1 and i == cap[1] else None),
+                           pid=pid, h=bool(pd.notna(r.get('career_raw'))), m=int(r.get('n_prev') or 0), d=r['meta_drivers']))
+        toss = f.get('toss')
+        matches.append(dict(
+            id=f['id'], name=f['name'], series=f['series'], start=f['start'] + 'Z' if not f['start'].endswith('Z') else f['start'],
+            venue=f.get('venue_raw'), venue_known=bool(f.get('venue_key')), tier=f['tier'], fmt=f['fmt'],
+            teams=[dict(name=t, api=at, short=f.get('team_short', {}).get(at) or short_name(t), img=f.get('team_img', {}).get(at))
+                   for t, at in zip(f['teams'], f['api_teams'])],
+            lineup=f['lineup'], variant=f['variant'], toss=dict(winner=toss.get('winner'), choice=toss.get('choice')) if toss else None,
+            started=bool(f.get('match_started')), xi_pts=round(float(d.loc[xi, 'exp_pts'].sum()), 1), players=ps))
+    out = dict(schema=SCHEMA, version=int(now_utc().strftime('%Y%m%d%H%M')), generated=now_utc().strftime('%Y-%m-%dT%H:%M:%SZ'),
+               data_until=str(pred.last_date.date()), mode=a.mode, api_key=bool(api.key),
+               model=dict(name='LightGBM (Dream11 classic T20 points)', backtest=BACKTEST,
+                          trained_until=json.load(open(os.path.join(a.models, 'meta.json'))).get('post_reg', {}).get('trained_until')
+                          if os.path.exists(os.path.join(a.models, 'meta.json')) else None),
+               matches=matches)
+    json.dump(out, open(pred_f, 'w'), separators=(',', ':'), ensure_ascii=False)
+    rate = round(stats['mapped'] / stats['players'], 3) if stats['players'] else None
+    last.update(sig=sig, generated=out['generated'], matches=len(matches), name_match=dict(stats, rate=rate),
+                api_hits_today=api.hits_today(), api_calls_run=api.calls)
+    hist = last.get('history', [])[-60:]
+    hist.append(dict(t=out['generated'], mode=a.mode, matches=len(matches), hits=api.hits_today(), name_rate=rate))
+    last['history'] = hist
+    json.dump(last, open(os.path.join(a.state, 'last_run.json'), 'w'), indent=1, default=str)
+    print(f"predictions: {len(matches)} matches, {sum(len(m['players']) for m in matches)} players, "
+          f"name match {stats['mapped']}/{stats['players']} ({rate}), size {os.path.getsize(pred_f)} B")
+    print('CHANGED=1')
+
+
+if __name__ == '__main__':
+    main()

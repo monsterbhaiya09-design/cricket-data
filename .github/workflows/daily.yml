@@ -8,6 +8,10 @@ on:
         description: 'Publish app.db even if the data did not change'
         type: boolean
         default: false
+      retrain:
+        description: 'Retrain the prediction models now (otherwise weekly)'
+        type: boolean
+        default: false
 permissions:
   contents: write
 concurrency:
@@ -23,7 +27,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
-      - run: pip install duckdb pyarrow
+      - run: pip install duckdb pyarrow pandas
       - name: Download helper
         run: |
           cat > /tmp/getzip.sh <<'SH'
@@ -76,6 +80,14 @@ jobs:
             gh release upload data-latest data/out/app.db.gz --clobber
             gh release upload data-latest data/out/version.json --clobber
           fi
+      - name: Predictions (fixtures + squads from CricketData.org, LightGBM model)
+        # never blocks the data publish above; without the CRICKETDATA_API_KEY secret it publishes no new fixtures
+        continue-on-error: true
+        timeout-minutes: 30
+        env:
+          CRICKETDATA_API_KEY: ${{ secrets.CRICKETDATA_API_KEY }}
+          FORCE_RETRAIN: ${{ inputs.retrain && '1' || '0' }}
+        run: bash engine/predict/ci_predict.sh daily
       - name: Record run (keeps scheduled workflow active)
         run: |
           date -u +"%Y-%m-%dT%H:%MZ" > last_update.txt
