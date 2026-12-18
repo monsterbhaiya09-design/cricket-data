@@ -16,11 +16,28 @@ import os, warnings, numpy as np, pandas as pd, duckdb
 warnings.filterwarnings("ignore")
 
 OUT = os.environ.get('PREDICT_DIR', '/tmp/predict')
+FOUT = os.environ.get('FEAT_OUT', OUT)   # feature tables (per gender when several are built from one PREDICT_DIR)
 STY = os.environ.get('STYLES', 'data/static/player_styles.parquet')
 DUCK_TMP = os.environ.get('DUCK_TMP', '/tmp/duck')
 MEM = os.environ.get('DUCK_MEM', '2500MB')
 GENDER = os.environ.get('GENDER', 'male')
-G_RPB, G_OPB = 1.25, 0.055   # T20 global runs/ball and bowler-dismissals/ball priors
+PFMT = os.environ.get('PFMT', 'T20')   # format group: T20 | OD (ODI + List-A) | MD (Test + first-class)
+# per format group: runs/ball and bowler-dismissals/ball priors, powerplay end / death start (0-based over), full bowling quota
+# (balls), venue 1st-innings par prior, prior mean points, prior balls per wicket
+FG_ALL = {'T20': dict(rpb=1.25, opb=0.055, pp=6, death=15, quota=24, par=160, pts=30.0, bpw=20, role_bb=12, econ=1.3, label='T20'),
+      'OD': dict(rpb=0.90, opb=0.036, pp=10, death=40, quota=60, par=260, pts=50.0, bpw=36, role_bb=24, econ=0.90, label='one-day'),
+      'MD': dict(rpb=0.55, opb=0.020, pp=10, death=80, quota=120, par=330, pts=90.0, bpw=60, role_bb=36, econ=0.55, label='multi-day')}
+FG = FG_ALL[PFMT]
+G_RPB, G_OPB = FG['rpb'], FG['opb']   # global runs/ball and bowler-dismissals/ball priors
+
+
+def configure(pfmt, gender, out=None):
+    """switch the module to another format group / gender in one process (predict_job runs several groups)"""
+    global PFMT, FG, G_RPB, G_OPB, GENDER, OUT, FOUT
+    PFMT, GENDER = pfmt, gender
+    FG = FG_ALL[pfmt]; G_RPB, G_OPB = FG['rpb'], FG['opb']
+    if out:
+        OUT = FOUT = out
 MIN_DATE = pd.Timestamp('2014-01-01')  # candidate rows kept from here (history uses everything)
 K_R, K_O = 30, 60            # shrinkage strengths (balls), same as engine/matchups.py
 
@@ -91,9 +108,9 @@ def build_states(con, fp, ctx, sty):
     log('# ---------------- phase usage')
     # ---------------- phase usage per player-match (for role features) ----------------
     ph = con.execute(f"""select match_id, pid player_id, sum(bat_pp) bat_pp, sum(bat_death) bat_death, sum(bowl_pp) bowl_pp, sum(bowl_death) bowl_death from (
-        select match_id, batter_id pid, sum(ball) filter (where over<6) bat_pp, sum(ball) filter (where over>=15) bat_death, 0 bowl_pp, 0 bowl_death from '{OUT}/dl.parquet' where gender='{GENDER}' group by all
+        select match_id, batter_id pid, sum(ball) filter (where over<{FG['pp']}) bat_pp, sum(ball) filter (where over>={FG['death']}) bat_death, 0 bowl_pp, 0 bowl_death from '{OUT}/dl.parquet' where gender='{GENDER}' group by all
         union all
-        select match_id, bowler_id, 0, 0, count(*) filter (where over<6), count(*) filter (where over>=15) from '{OUT}/dl.parquet' where gender='{GENDER}' group by all) group by all""").df()
+        select match_id, bowler_id, 0, 0, count(*) filter (where over<{FG['pp']}), count(*) filter (where over>={FG['death']}) from '{OUT}/dl.parquet' where gender='{GENDER}' group by all) group by all""").df()
     fp = fp.merge(ph, on=['match_id', 'player_id'], how='left')
     for c in ['bat_pp', 'bat_death', 'bowl_pp', 'bowl_death']:
         fp[c] = fp[c].fillna(0).astype(float)
@@ -109,7 +126,7 @@ def build_states(con, fp, ctx, sty):
     fp['imp'] = ((nlist == 12) & (fp.order_listed == 0)).astype(float)
     fp['pos_adj'] = np.where(nlist == 12, np.where(fp.order_listed == 0, 9, fp.order_listed - 1), fp.order_listed).astype(float)
     fp['bat_pos_eff'] = np.where(fp.batted == 1, fp.pos_adj, np.maximum(fp.pos_adj, 8)).astype(float)
-    fp['four'] = (fp.balls_bowled >= 24).astype(float)
+    fp['four'] = (fp.balls_bowled >= FG['quota']).astype(float)
 
     log('# ---------------- player running state')
     # ---------------- player running state ----------------
@@ -181,7 +198,7 @@ def build_states(con, fp, ctx, sty):
     vc['chase_won'] = ((vc.winner_c.notna()) & (vc.winner_c != vc.bat_first)).astype(float)
     vc['inn1'] = vc.inn1_total.astype(float)
     vst = cum_state(vc, ['venue_key'], ['inn1', 'spin_w', 'pace_w', 'chase_won'], 'v_')
-    vst['venue_par'] = (vst.v_inn1_sum + 10 * 160) / (vst.v_n + 10)
+    vst['venue_par'] = (vst.v_inn1_sum + 10 * FG['par']) / (vst.v_n + 10)
     vst['venue_spin_share'] = (vst.v_spin_w_sum + 20 * 0.35) / (vst.v_spin_w_sum + vst.v_pace_w_sum + 20)
     vst['venue_chase_win'] = (vst.v_chase_won_sum + 5 * 0.5) / (vst.v_n + 5)
     vst = vst[['venue_key', 'mdate', 'v_n', 'venue_par', 'venue_spin_share', 'venue_chase_win']]
@@ -211,7 +228,7 @@ def attach(name, df, S):
     # derived
     n = df.c_n.fillna(0)
     df['n_prev'] = n
-    gm = 30.0  # prior mean points
+    gm = FG['pts']  # prior mean points
     df['career_pts'] = (df.c_pts_sum.fillna(0) + 5 * gm) / (n + 5)
     df['career_raw'] = df.c_pts_sum / n.replace(0, np.nan)
     for v in ['pts_bat', 'pts_bowl', 'pts_field']:
@@ -221,9 +238,9 @@ def attach(name, df, S):
     df['balls_faced_pm'] = df.c_balls_faced_sum / n.replace(0, np.nan)
     df['balls_bowled_pm'] = df.c_balls_bowled_sum / n.replace(0, np.nan)
     df['bowl_frac'] = df.c_bowled_sum / n.replace(0, np.nan)
-    df['bowl_econ'] = 6 * (df.c_runs_conceded_sum.fillna(0) + 60 * 1.3) / (df.c_balls_bowled_sum.fillna(0) + 60)
+    df['bowl_econ'] = 6 * (df.c_runs_conceded_sum.fillna(0) + 60 * FG['econ']) / (df.c_balls_bowled_sum.fillna(0) + 60)
     df['wkts_pm'] = df.c_bowl_wkts_sum / n.replace(0, np.nan)
-    df['bowl_sr_wkt'] = (df.c_balls_bowled_sum.fillna(0) + 60 * 20) / (df.c_bowl_wkts_sum.fillna(0) + 60 / 20 * 3)
+    df['bowl_sr_wkt'] = (df.c_balls_bowled_sum.fillna(0) + 60 * FG['bpw']) / (df.c_bowl_wkts_sum.fillna(0) + 60 / FG['bpw'] * 3)
     df['pp_bat_share'] = df.c_bat_pp_sum / df.c_balls_faced_sum.replace(0, np.nan)
     df['death_bat_share'] = df.c_bat_death_sum / df.c_balls_faced_sum.replace(0, np.nan)
     df['pp_bowl_share'] = df.c_bowl_pp_sum / df.c_balls_bowled_sum.replace(0, np.nan)
@@ -245,7 +262,7 @@ def attach(name, df, S):
     df['form_vs_career'] = df.form10 - df.career_pts
     df['ev_pts_k20'] = (df.ev_pts_sum.fillna(0) + 20 * df.career_pts) / (df.ev_n.fillna(0) + 20)
     df['debut'] = (n == 0).astype(float); df['lowexp'] = (n < 5).astype(float)
-    df['top_x_par'] = (df.pos_last3 <= 2).astype(float) * (df.venue_par - 160)
+    df['top_x_par'] = (df.pos_last3 <= 2).astype(float) * (df.venue_par - FG['par'])
     df['home_share'] = df.tv_n.fillna(0) / df.tn_n.replace(0, np.nan)
     df['home'] = (df.home_share >= 0.25).astype(float)
     df['tier'] = df.match_id.map(ctx2['tier'])
@@ -332,7 +349,7 @@ def main():
     for name, df in out.items():
         df = df[df.mdate >= MIN_DATE].copy()
         df.drop(columns=[c for c in df.columns if c.endswith('_sum')], inplace=True)
-        df.to_parquet(f'{OUT}/base_{name}.parquet', index=False)
+        df.to_parquet(f'{FOUT}/base_{name}.parquet', index=False)
         log('base', name, df.shape)
 
 
@@ -342,20 +359,20 @@ def con_():
 
 def stage_mu(name, y0, y1):
     con = con_()
-    df = pd.read_parquet(f'{OUT}/base_{name}.parquet')
+    df = pd.read_parquet(f'{FOUT}/base_{name}.parquet')
     df = df[(df.mdate.dt.year >= y0) & (df.mdate.dt.year <= y1)]
     sty = load_sty()
     mu = matchups(con, df, sty, weight_col=None if name == 'post' else 'sel5')
-    mu.to_parquet(f'{OUT}/mu_{name}_{y0}_{y1}.parquet', index=False)
+    mu.to_parquet(f'{FOUT}/mu_{name}_{y0}_{y1}.parquet', index=False)
     log('mu', name, y0, y1, mu.shape)
 
 
 def stage_join(name):
     import glob
-    df = pd.read_parquet(f'{OUT}/base_{name}.parquet')
-    mu = pd.concat([pd.read_parquet(f) for f in sorted(glob.glob(f'{OUT}/mu_{name}_*.parquet'))])
+    df = pd.read_parquet(f'{FOUT}/base_{name}.parquet')
+    mu = pd.concat([pd.read_parquet(f) for f in sorted(glob.glob(f'{FOUT}/mu_{name}_*.parquet'))])
     df = df.merge(mu, on=['match_id', 'player_id'], how='left')
-    df.to_parquet(f'{OUT}/feat_{name}.parquet', index=False)
+    df.to_parquet(f'{FOUT}/feat_{name}.parquet', index=False)
     log('feat', name, df.shape, df.played.mean(), df.pvp_sr_edge.notna().mean())
 
 

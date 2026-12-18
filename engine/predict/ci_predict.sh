@@ -7,10 +7,13 @@
 set -euo pipefail
 MODE=${1:-daily}
 ROOT=$PWD
-export PREDICT_DIR=/tmp/predict DUCK_TMP=/tmp/duck DUCK_MEM=${DUCK_MEM:-6GB}
+export PREDICT_DIR=/tmp/predict PREDICT_DIR_OD=/tmp/predict_OD PREDICT_DIR_MD=/tmp/predict_MD DUCK_TMP=/tmp/duck DUCK_MEM=${DUCK_MEM:-6GB}
 export CRICKET_DB=$ROOT/data/db/cricket.duckdb
 ST=$ROOT/pstate; MD=$ROOT/models; PO=$ROOT/pout; DL=/tmp/pdl
-mkdir -p $PREDICT_DIR $DUCK_TMP $ST $MD $PO $DL
+mkdir -p $PREDICT_DIR $PREDICT_DIR_OD $PREDICT_DIR_MD $DUCK_TMP $ST $MD $PO $DL
+# what the app shows (live-scores job) = free fixture list; previous predictions = reuse unchanged groups in refresh runs
+gh release download data-latest -p live.json -D $DL --clobber 2>/dev/null && LIVE=$DL/live.json || LIVE=""
+gh release download data-latest -p predictions.json -D $DL --clobber 2>/dev/null && cp $DL/predictions.json $PO/prev_predictions.json || true
 pip install -q lightgbm pandas numpy scikit-learn scipy rapidfuzz duckdb pyarrow
 
 if gh release download data-latest -p predict_state.tar.gz -D $DL --clobber 2>/dev/null; then tar xzf $DL/predict_state.tar.gz -C $ST; else echo "no previous predict_state"; fi
@@ -22,9 +25,14 @@ if [ "$MODE" = "daily" ]; then
   [ -s data/raw/people.csv ] || curl -fsSL --retry 3 -o data/raw/people.csv https://cricsheet.org/register/people.csv
   curl -fsSL --retry 3 -o data/raw/names.csv https://cricsheet.org/register/names.csv || echo "names.csv download failed (aliases skipped)"
   python engine/predict/points.py
+  PFMT=OD PREDICT_DIR=$PREDICT_DIR_OD python engine/predict/points.py
+  PFMT=MD PREDICT_DIR=$PREDICT_DIR_MD python engine/predict/points.py
   RETRAIN=${FORCE_RETRAIN:-0}
+  HAVE_MODELS=0
   if gh release download data-latest -p models.tar.gz -D $DL --clobber 2>/dev/null; then
-    tar xzf $DL/models.tar.gz -C $MD
+    tar xzf $DL/models.tar.gz -C $MD; HAVE_MODELS=1
+  fi
+  if [ "$HAVE_MODELS" = "1" ]; then
     AGE=$(python -c "import json,datetime as d;m=json.load(open('$MD/meta.json'));t=d.datetime.strptime(m['post_reg']['fitted_at'],'%Y-%m-%dT%H:%MZ');print((d.datetime.utcnow()-t).days)" 2>/dev/null || echo 99)
     MV=$(python -c "import json;print(json.load(open('$MD/meta.json')).get('version',''))" 2>/dev/null || echo "")
     echo "model age: $AGE days, version: ${MV:-old}"; [ "$AGE" -ge 7 ] && RETRAIN=1; [ "$MV" != "2.0" ] && RETRAIN=1
@@ -40,10 +48,23 @@ if [ "$MODE" = "daily" ]; then
       python train.py $MD )
     tar czf $DL/models.tar.gz -C $MD .
   fi
+  # v2.1: one model set per format group x gender (models/<FG>_<gender>; men's T20 stays at the root), retrained weekly
+  for G in "T20 female" "OD male" "OD female" "MD male"; do
+    set -- $G; K=${1}_${2}; GA=$(python -c "import json,datetime as d;m=json.load(open('$MD/$K/meta.json'));t=d.datetime.strptime(m['post_reg']['fitted_at'],'%Y-%m-%dT%H:%MZ');print((d.datetime.utcnow()-t).days)" 2>/dev/null || echo 99)
+    if [ "$GA" -ge 7 ] || [ "${FORCE_RETRAIN:-0}" = "1" ]; then
+      echo "== training $K (age $GA days)"
+      DIRV=PREDICT_DIR; [ "$1" = "OD" ] && DIRV=PREDICT_DIR_OD; [ "$1" = "MD" ] && DIRV=PREDICT_DIR_MD
+      ( cd engine/predict; export PFMT=$1 GENDER=$2 PREDICT_DIR=${!DIRV} FEAT_OUT=/tmp/feat/$K; mkdir -p $FEAT_OUT
+        python features.py base
+        for v in post pre; do for r in "2014 2019" "2020 2023" "2024 2099"; do python features.py mu $v $r; done; python features.py join $v; done
+        rm -rf $MD/$K; mkdir -p $MD/$K; python train.py $MD/$K ) || echo "training $K failed (its fixtures get a 'no model' reason)"
+    fi
+  done
   DV=$(python -c "import json;print(json.load(open('data/out/version.json'))['version'])" 2>/dev/null || python -c "import json;print(json.load(open('data/prev/version.json'))['version'])" 2>/dev/null || echo "")
-  python engine/predict/predict_job.py --mode daily --state $ST --models $MD --out $PO --people data/raw/people.csv --names data/raw/names.csv --data-version "$DV" | tee /tmp/pjob.log
+  python engine/predict/predict_job.py --mode daily --state $ST --models $MD --out $PO --people data/raw/people.csv --names data/raw/names.csv --data-version "$DV" --live "$LIVE" | tee /tmp/pjob.log
   # inputs for the light refresh job (no need to rebuild the database there)
-  mkdir -p /tmp/pin && cp $PREDICT_DIR/fp.parquet $PREDICT_DIR/ctx.parquet $PREDICT_DIR/dl.parquet $STYLES data/raw/people.csv /tmp/pin/
+  mkdir -p /tmp/pin/OD /tmp/pin/MD && cp $PREDICT_DIR/fp.parquet $PREDICT_DIR/ctx.parquet $PREDICT_DIR/dl.parquet $STYLES data/raw/people.csv /tmp/pin/
+  for g in OD MD; do D=/tmp/predict_$g; cp $D/fp.parquet $D/ctx.parquet $D/dl.parquet /tmp/pin/$g/; done
   [ -s data/raw/names.csv ] && cp data/raw/names.csv /tmp/pin/ || true
   echo "$DV" > /tmp/pin/data_version.txt
   tar czf $DL/predict_inputs.tar.gz -C /tmp/pin .
@@ -52,9 +73,10 @@ else
   gh release download data-latest -p models.tar.gz -D $DL --clobber
   mkdir -p /tmp/pin && tar xzf $DL/predict_inputs.tar.gz -C /tmp/pin && tar xzf $DL/models.tar.gz -C $MD
   cp /tmp/pin/fp.parquet /tmp/pin/ctx.parquet /tmp/pin/dl.parquet $PREDICT_DIR/
+  for g in OD MD; do [ -d /tmp/pin/$g ] && cp /tmp/pin/$g/*.parquet /tmp/predict_$g/ || echo "no $g inputs yet (daily run adds them)"; done
   export STYLES=/tmp/pin/player_styles.parquet
   python engine/predict/predict_job.py --mode refresh --state $ST --models $MD --out $PO --people /tmp/pin/people.csv \
-    --names /tmp/pin/names.csv --data-version "$(cat /tmp/pin/data_version.txt 2>/dev/null)" | tee /tmp/pjob.log
+    --names /tmp/pin/names.csv --data-version "$(cat /tmp/pin/data_version.txt 2>/dev/null)" --live "$LIVE" | tee /tmp/pjob.log
 fi
 
 # never publish anything that contains the API key

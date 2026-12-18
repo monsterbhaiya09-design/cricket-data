@@ -50,7 +50,7 @@ def initials_key(cs_name):
 
 
 class NameMapper:
-    def __init__(self, people_csv, names_csv, fp, styles=None, use_wiki=True):
+    def __init__(self, people_csv, names_csv, fp, styles=None, use_wiki=True, gender='male'):
         ppl = pd.read_csv(people_csv, usecols=['identifier', 'name', 'unique_name'], dtype=str)
         al = [ppl[['identifier', 'name']], ppl[['identifier', 'unique_name']].rename(columns={'unique_name': 'name'})]
         try:
@@ -65,7 +65,7 @@ class NameMapper:
         a = a[a.n.str.len() > 0].drop_duplicates(['identifier', 'n'])
         self.alias = a.groupby('identifier').n.apply(set).to_dict()
         self.cs_name = ppl.set_index('identifier').name.to_dict()
-        m = fp[fp.gender == 'male'] if 'gender' in fp else fp
+        m = fp[fp.gender == gender] if 'gender' in fp else fp
         m = m[['player_id', 'team', 'mdate']]
         last = m.groupby(['team', 'player_id']).mdate.max().reset_index()
         self.team_pool = {t: g.sort_values('mdate', ascending=False) for t, g in last.groupby('team')}

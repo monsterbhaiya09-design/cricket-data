@@ -18,7 +18,7 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       CRICKETDATA_API_KEY: ${{ secrets.CRICKETDATA_API_KEY }}
@@ -32,7 +32,8 @@ jobs:
           if [ "$N" != "0" ]; then echo "daily-data is running - skipping"; echo "needed=0" >> $GITHUB_OUTPUT; exit 0; fi
           mkdir -p /tmp/ps
           gh release download data-latest -p predict_state.tar.gz -D /tmp --clobber && tar xzf /tmp/predict_state.tar.gz -C /tmp/ps || echo "no state yet"
-          if [ "${{ inputs.force }}" = "true" ]; then echo "needed=1" >> $GITHUB_OUTPUT; else python3 engine/predict/refresh_needed.py /tmp/ps | tee -a $GITHUB_OUTPUT; fi
+          gh release download data-latest -p live.json -D /tmp --clobber || echo "no live.json"
+          if [ "${{ inputs.force }}" = "true" ]; then echo "needed=1" >> $GITHUB_OUTPUT; else python3 engine/predict/refresh_needed.py /tmp/ps /tmp/live.json | tee -a $GITHUB_OUTPUT; fi
       - uses: actions/setup-python@v5
         if: steps.need.outputs.needed == '1'
         with: { python-version: '3.12' }

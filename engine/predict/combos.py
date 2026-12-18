@@ -14,15 +14,18 @@ from scipy.stats import norm
 
 ROLES = ['WK', 'BAT', 'AR', 'BOWL']
 RMIN = np.array([1, 3, 1, 3]); RMAX = np.array([4, 6, 4, 6])
-_T = None
+_T = {}
+DIST_KEY = 'T20_male'   # format group x gender; dist/<key>.json (men's T20 = dist_table.json)
 
 
-def table():
-    global _T
-    if _T is None:
-        t = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dist_table.json')))
-        t['edges'] = np.array(t['edges']); t['pre_edges'] = np.array(t.get('pre_edges', t['edges'])); _T = t
-    return _T
+def table(key=None):
+    key = key or DIST_KEY
+    if key not in _T:
+        here = os.path.dirname(os.path.abspath(__file__))
+        p = os.path.join(here, 'dist', key + '.json')
+        t = json.load(open(p if os.path.exists(p) else os.path.join(here, 'dist_table.json')))
+        t['edges'] = np.array(t['edges']); t['pre_edges'] = np.array(t.get('pre_edges', t['edges'])); _T[key] = t
+    return _T[key]
 
 
 def quantile_rows(pred, bowls, variant='post'):
@@ -94,9 +97,11 @@ def team_points(member, cap, vc, sims):
     return base + sims[:, cap].T + 0.5 * sims[:, vc].T
 
 
-def build(pred, bowls, roles, side, n_teams=20, n_sims=300, seed=0, max_overlap=8, variant='post'):
+def build(pred, bowls, roles, side, n_teams=20, n_sims=300, seed=0, max_overlap=8, variant='post', dist_key=None):
     """pred: expected pts; roles: 'WK'|'BAT'|'AR'|'BOWL'; side: 0/1. Returns list of dicts
     {p: [player idx...], c, vc, label, exp, p90, p25} ordered Safe/Balanced/Upside interleaved."""
+    global DIST_KEY
+    DIST_KEY = dist_key or 'T20_male'
     pred = np.asarray(pred, float); n = len(pred)
     role_idx = np.array([ROLES.index(r) if r in ROLES else 1 for r in roles]); side = np.asarray(side, int)
     rmin = feasible_mins(role_idx, side)

@@ -1,6 +1,6 @@
 """Shared feature lists / families for the prediction lab."""
 import os
-OUT = os.environ.get('PREDICT_DIR', '/tmp/predict')
+OUT = os.environ.get('FEAT_OUT', os.environ.get('PREDICT_DIR', '/tmp/predict'))
 
 # feature -> (family, plain-words description)
 FEATURES = {

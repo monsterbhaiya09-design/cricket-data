@@ -20,7 +20,7 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 150
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
@@ -97,7 +97,7 @@ jobs:
       - name: Predictions (fixtures + squads from CricketData.org, LightGBM model)
         # never blocks the data publish above; without the CRICKETDATA_API_KEY secret it publishes no new fixtures
         continue-on-error: true
-        timeout-minutes: 30
+        timeout-minutes: 90
         env:
           CRICKETDATA_API_KEY: ${{ secrets.CRICKETDATA_API_KEY }}
           FORCE_RETRAIN: ${{ inputs.retrain && '1' || '0' }}

@@ -36,9 +36,10 @@ def infer_role(r):
     pos = r.get('pos_last5'); pos = 10 if pd.isna(pos) else pos   # 0-based listing order
     if r.get('wk_flag', 0) >= 0.5 and (r.get('catches_pm') or 0) >= 0.5 and bb < 6:
         return 'WK'
-    if bb >= 12 and pos <= 6:
+    t = F.FG.get('role_bb', 12)   # balls bowled per match that make a bowling option (T20 12, OD 24, MD 36)
+    if bb >= t and pos <= 6:
         return 'AR'
-    if bb >= 12:
+    if bb >= t:
         return 'BOWL'
     return 'BAT'
 
@@ -150,12 +151,12 @@ def phrase(fam, r, sign):
     if fam == 'Form':
         f10, ewm = r.get('form10'), r.get('form_ewm')
         if pd.isna(f10):
-            return 'No recent T20 matches in our data'
+            return f'No recent {F.FG["label"]} matches in our data'
         return f"{'In form' if up else 'Out of form'}: {f10:.0f} pts avg in last 10" + (f" (recent {ewm:.0f})" if pd.notna(ewm) and abs(ewm - f10) >= 6 else '')
     if fam == 'Career':
         if pd.isna(r.get('career_raw')):
-            return 'No T20 history in our data'
-        return f"Career: {r['career_raw']:.0f} pts avg over {r['n_prev']:.0f} T20s" + ('' if up else ' (modest)')
+            return f'No {F.FG["label"]} history in our data'
+        return f"Career: {r['career_raw']:.0f} pts avg over {r['n_prev']:.0f} {F.FG['label']} matches" + ('' if up else ' (modest)')
     if fam == 'Format/competition record':
         n = r.get('ev_n'); v = r.get('ev_pts')
         if pd.isna(n) or n == 0:
@@ -187,7 +188,7 @@ def phrase(fam, r, sign):
         sp = r.get('venue_spin_share')
         if r.get('is_spinner', 0) >= 0.5 and pd.notna(sp):
             return f"Venue: spin takes {100 * sp:.0f}% of wickets" + (' (helps him)' if up else '')
-        return f"Venue par {par:.0f} ({'high' if par >= 170 else 'low' if par <= 150 else 'average'}-scoring)"
+        return f"Venue par {par:.0f} ({'high' if par >= 1.06 * F.FG['par'] else 'low' if par <= 0.94 * F.FG['par'] else 'average'}-scoring)"
     if fam == 'Venue: own record':
         n = r.get('ven_n', 0)
         if not n:
@@ -215,7 +216,7 @@ def phrase(fam, r, sign):
         n = r.get('pvp_balls_bat', 0)
         return f"Head-to-head vs these bowlers ({n:.0f} balls): {'he has the edge' if up else 'they trouble him'}"
     if fam == 'Experience':
-        return f"{r.get('n_prev', 0):.0f} T20 matches of experience" if up else f"Only {r.get('n_prev', 0):.0f} T20 matches in our data"
+        return f"{r.get('n_prev', 0):.0f} {F.FG['label']} matches of experience" if up else f"Only {r.get('n_prev', 0):.0f} {F.FG['label']} matches in our data"
     if fam == 'Own team':
         return f"Team won {100 * r.get('team_win10', 0):.0f}% of last 10" if pd.notna(r.get('team_win10')) else 'Team form'
     if fam == 'Toss/batting first':
@@ -234,8 +235,8 @@ def phrase(fam, r, sign):
     if fam == 'Rest/days since last match':
         ds = r.get('days_since', 0)
         if pd.isna(ds):
-            return 'No previous T20 in our data'
-        return f"Active: last T20 {ds:.0f} days ago" if up else f"Last T20 was {ds:.0f} days ago"
+            return f'No previous {F.FG["label"]} match in our data'
+        return f"Active: last {F.FG['label']} match {ds:.0f} days ago" if up else f"Last {F.FG['label']} match was {ds:.0f} days ago"
     if fam == 'Competition level':
         return 'Competition level'
     return fam
