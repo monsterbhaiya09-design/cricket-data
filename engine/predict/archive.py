@@ -204,6 +204,14 @@ def snapshot(a, matches, now=None):
     print(f'[archive] pre-start snapshots written: pre {n["pre"]}, post {n["post"]}; {len(a["matches"])} archived')
 
 
+def same_day(st, d):
+    """could a fixture starting at UTC time st be the Cricsheet match dated d (local date)? (same rule as _find_mid)"""
+    if st is None:
+        return False
+    k = (d - st.date()).days
+    return k == 0 or (k == 1 and st.hour >= 10) or (k == -1 and st.hour <= 11)
+
+
 def merge_backfill(a, path):
     """add backfilled entries for matches with no live snapshot (never replaces a live one)."""
     try:
@@ -218,7 +226,7 @@ def merge_backfill(a, path):
         if k in a['matches']:
             continue
         key, st = frozenset(x['name'] for x in v['teams']), _ts(v['start'])
-        if any(key == k2 and st and s2 and abs((st.date() - s2.date()).days) <= 1 for k2, s2 in live_keys):
+        if any(key == k2 and st and same_day(s2, st.date()) for k2, s2 in live_keys):
             continue
         a['matches'][k] = v; n += 1
     print(f'[archive] backfill entries added: {n}')

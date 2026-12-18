@@ -75,7 +75,7 @@ def main():
         todo = []
         for r in ctx.itertuples():
             k = frozenset([r.team1, r.team2])
-            if any(k == k2 and s2 and abs((s2.date() - r.mdate.date()).days) <= 1 for k2, s2 in live_keys):
+            if any(k == k2 and archive.same_day(s2, r.mdate.date()) for k2, s2 in live_keys):
                 log.append(f'{key} {r.mdate.date()} {r.team1} v {r.team2}: live snapshot exists - skipped'); continue
             if f'cs-{r.match_id}' in out['matches']:
                 continue
