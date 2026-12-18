@@ -40,6 +40,8 @@ def main():
                 live_keys.append((frozenset(x['name'] for x in v['teams']), archive._ts(v['start'])))
     try:
         out = json.load(open(a.out))
+        if out.get('schema') != archive.SCHEMA:
+            raise ValueError('old schema')
     except Exception:
         out = {'schema': archive.SCHEMA, 'matches': {}}
     now = archive._now()
@@ -96,24 +98,26 @@ def main():
             if f['variant'] != 'post':
                 continue
             r, has_pre = meta[f['id']]
-            try:
-                m = output_match(f, res.get(f['id']), pred, sty, CB, best_xi, infer_role, key, {})
-            except Exception as e:
-                print('output failed', f['name'], type(e).__name__, e); m = None
-            if m is None:
+            outs = {}
+            for ff in [f] + ([x for x in fixtures if x['id'] == f['id'] + '|pre'] if has_pre else []):
+                try:
+                    m = output_match(ff, res.get(ff['id']), pred, sty, CB, best_xi, infer_role, key, {})
+                except Exception as e:
+                    print('output failed', ff['name'], ff['variant'], type(e).__name__, e); m = None
+                if m is not None:
+                    m['start'] = f['start'] + 'Z'; m['id'] = f['id']
+                    outs[ff['variant']] = m
+            if 'post' not in outs:
                 continue
-            m['start'] = f['start'] + 'Z'
-            e = archive.entry(m, 'backfill', now)
+            e = archive.entry(outs['post'], 'backfill', now)
+            if 'pre' in outs:
+                e['v']['pre'] = archive.snap_of(outs['pre'], now)
             e['cs_mid'] = str(r.match_id)
-            e['bf'] = dict(made=archive._iso(now), models_trained_before=a.since, note='confirmed XIs from the toss, no batting order')
-            pd_ = res.get(f['id'] + '|pre') if has_pre else None
-            if pd_ is not None and len(pd_):
-                pd_ = pd_.copy()
-                pd_['role'] = [x if isinstance(x, str) else infer_role(row) for x, (_, row) in zip(pd_.meta_role, pd_.iterrows())]
-                xi = best_xi(pd_)
-                e['pre'] = dict(xi=[pd_.at[i, 'player_id'] for i in xi], c=pd_.at[xi[0], 'player_id'], vc=pd_.at[xi[1], 'player_id'])
+            e['bf'] = dict(made=archive._iso(now), models_trained_before=a.since,
+                           note='lineup ke baad = real playing XIs (toss par pata hote hain), batting order nahi; '
+                                'lineup se pehle = har team ki pichhli 5 XIs ka pool')
             out['matches'][e['id']] = e
-            log.append(f'{key} {r.mdate.date()} {f["name"]}: ok')
+            log.append(f'{key} {r.mdate.date()} {f["name"]}: ok ({"+".join(sorted(outs))})')
         del pred
     out['updated'] = archive._iso(now)
     out['since'] = a.since
