@@ -1,0 +1,38 @@
+name: archive-refresh
+# Recompute actual points / post-mortem in the prediction archive from the latest points tables (no predictions, no API calls).
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: backfill
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PREDICT_DIR: /tmp/predict
+      PREDICT_DIR_OD: /tmp/predict_OD
+      PREDICT_DIR_MD: /tmp/predict_MD
+      STYLES: /tmp/pin/player_styles.parquet
+      PEOPLE_CSV: /tmp/pin/people.csv
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -q lightgbm pandas numpy scikit-learn scipy duckdb pyarrow rapidfuzz
+      - name: Refresh archive
+        run: |
+          mkdir -p /tmp/pin /tmp/predict /tmp/predict_OD /tmp/predict_MD /tmp/st /tmp/dl /tmp/pout
+          N=$(gh run list -w predict_refresh.yml -s in_progress --json databaseId -q 'length' || echo 0); [ "$N" != "0" ] && sleep 240
+          gh release download data-latest -p predict_inputs.tar.gz -D /tmp/dl --clobber && tar xzf /tmp/dl/predict_inputs.tar.gz -C /tmp/pin
+          cp /tmp/pin/*.parquet /tmp/predict/; cp /tmp/pin/OD/*.parquet /tmp/predict_OD/; cp /tmp/pin/MD/*.parquet /tmp/predict_MD/
+          gh release download data-latest -p predict_state.tar.gz -D /tmp/dl --clobber && tar xzf /tmp/dl/predict_state.tar.gz -C /tmp/st
+          gh release download data-latest -p pred_backfill.json -D /tmp/st --clobber || true
+          python engine/predict/archive_update.py /tmp/st /tmp/pout
+          gh release upload data-latest /tmp/pout/pred_archive.json.gz /tmp/pout/predictions_history.json --clobber
+          [ -f /tmp/st/learning_log.json ] && gh release upload data-latest /tmp/st/learning_log.json --clobber || true
+          tar czf /tmp/dl/predict_state.tar.gz -C /tmp/st .
+          gh release upload data-latest /tmp/dl/predict_state.tar.gz --clobber

@@ -31,6 +31,7 @@ def hits_of(d, best_xi, infer_role, actual):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--champion', required=True); ap.add_argument('--challenger', required=True); ap.add_argument('--out', required=True)
+    ap.add_argument('--only', default='')
     a = ap.parse_args()
     import features as F
     import lightgbm as lgb, glob
@@ -41,6 +42,8 @@ def main():
     promote = []
     for fg, gender in GROUPS:
         key = f'{fg}_{gender}'
+        if a.only and key not in a.only.split(','):
+            continue
         ch, cl = models_for(a.champion, fg, gender), models_for(a.challenger, fg, gender)
         if not ch or not cl or (key == 'MD_female'):
             res['groups'][key] = dict(decision='skip', why='no champion or challenger model'); continue
@@ -77,7 +80,7 @@ def main():
         res['groups'][key] = dict(decision='promote' if ok else 'keep', n=n, since=since,
                                   champion=round(float(np.mean([h['champion'][i] for i in ids])), 2) if n else None,
                                   challenger=round(float(np.mean([h['challenger'][i] for i in ids])), 2) if n else None,
-                                  diff=round(md, 3), se=round(se, 3) if se else None,
+                                  diff=round(md, 3), se=round(se, 3) if se is not None else None,
                                   why='beats champion beyond noise' if ok else ('too few unseen matches' if n < MIN_N else 'not better beyond noise'))
         if ok:
             promote.append(key)
