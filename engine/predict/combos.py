@@ -67,6 +67,22 @@ def best_legal(score, role_idx, side, rmin=None, max_side=7):
             return pick
     if len(pick) == 11:
         return pick
+    if rmin.sum() > 0:
+        # greedy can fail when the only player of a needed role (e.g. the one keeper) sits on a side that is already
+        # full: seed the needed roles first (best of each), then fill greedily (seen 18 Dec: XIs without a keeper)
+        pick, cnt, sc = [], np.zeros(4, int), [0, 0]
+        for r in range(4):
+            for j in [k for k in order if role_idx[k] == r][:rmin[r]]:
+                pick.append(j); cnt[r] += 1; sc[side[j]] += 1
+        if max(sc) <= max_side:
+            for j in order:
+                if len(pick) == 11:
+                    break
+                if j in pick or cnt[role_idx[j]] >= RMAX[role_idx[j]] or sc[side[j]] >= max_side:
+                    continue
+                pick.append(j); cnt[role_idx[j]] += 1; sc[side[j]] += 1
+            if len(pick) == 11:
+                return pick
     if rmin.sum() > 0:   # role mix impossible with this pool (unknown roles): relax the minimums
         return best_legal(score, role_idx, side, np.zeros(4, int), max_side)
     return None
