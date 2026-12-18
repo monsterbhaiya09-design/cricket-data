@@ -21,6 +21,25 @@ FMT_CODE = {('T20', 'international'): 'T20I', ('T20', 'club'): 'T20', ('OD', 'in
             ('MD', 'international'): 'TEST', ('MD', 'club'): 'FC'}
 
 
+def make_fixtures(pred, r, g, fg, gender, names, F):
+    """post (real XIs, no batting order) and pre (recent-XI pools) fixtures for a Cricsheet ctx row r; g = its fp rows."""
+    teams = [r.team1, r.team2]
+    tt = r.team_type
+    base = dict(name=f'{r.team1} vs {r.team2}, {r.event}', series=r.event, start=r.mdate.strftime('%Y-%m-%dT00:00:00'),
+                venue_raw=(r.venue_key or '').split('|')[0].title() or None, venue_key=r.venue_key, api_teams=teams, teams=teams,
+                fmt=FMT_CODE[(fg, tt)], target_fmt=FMT_CODE[(fg, tt)], fg=fg, src_fg=fg, proxy=False, gender=gender,
+                team_type=tt, event=r.event, tier=F.tier(r.event, tt, r.team1, r.team2),
+                toss=dict(winner=r.toss_winner_c, choice='bat' if r.toss_decision == 'bat' else 'bowl') if isinstance(r.toss_winner_c, str) else None,
+                team_short={t: short_name(t) for t in teams}, match_started=False)
+    post = dict(base, id=f'cs-{r.match_id}', lineup='confirmed', variant='post', xi_ordered=False,
+                players={t: [{'pid': p, 'name': names.get(p, p)} for p in g[g.team == t].player_id] for t in teams})
+    pre = dict(base, id=f'cs-{r.match_id}|pre', lineup='recent', variant='pre', xi_ordered=False,
+               players={t: [{'pid': p, 'name': names.get(p, p)} for p in pred.recent_pool(t, r.mdate)] for t in teams})
+    if any(len(pre['players'][t]) == 0 for t in teams):
+        pre = None
+    return post, pre
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--models', required=True); ap.add_argument('--since', required=True); ap.add_argument('--until', default='2100-01-01')
@@ -77,20 +96,7 @@ def main():
             g = fp[fp.match_id == r.match_id].sort_values('order_listed')
             if g.team.nunique() != 2:
                 continue
-            teams = [r.team1, r.team2]
-            tt = r.team_type
-            base = dict(name=f'{r.team1} vs {r.team2}, {r.event}', series=r.event, start=r.mdate.strftime('%Y-%m-%dT00:00:00'),
-                        venue_raw=(r.venue_key or '').split('|')[0].title() or None, venue_key=r.venue_key, api_teams=teams, teams=teams,
-                        fmt=FMT_CODE[(fg, tt)], target_fmt=FMT_CODE[(fg, tt)], fg=fg, src_fg=fg, proxy=False, gender=gender,
-                        team_type=tt, event=r.event, tier=F.tier(r.event, tt, r.team1, r.team2),
-                        toss=dict(winner=r.toss_winner_c, choice='bat' if r.toss_decision == 'bat' else 'bowl') if isinstance(r.toss_winner_c, str) else None,
-                        team_short={t: short_name(t) for t in teams}, match_started=False)
-            post = dict(base, id=f'cs-{r.match_id}', lineup='confirmed', variant='post', xi_ordered=False,
-                        players={t: [{'pid': p, 'name': names.get(p, p)} for p in g[g.team == t].player_id] for t in teams})
-            pre = dict(base, id=f'cs-{r.match_id}|pre', lineup='recent', variant='pre', xi_ordered=False,
-                       players={t: [{'pid': p, 'name': names.get(p, p)} for p in pred.recent_pool(t, r.mdate)] for t in teams})
-            if any(len(pre['players'][t]) == 0 for t in teams):
-                pre = None
+            post, pre = make_fixtures(pred, r, g, fg, gender, names, F)
             fixtures += [post] + ([pre] if pre else [])
             meta[post['id']] = (r, pre is not None)
         res = pred.predict(fixtures)

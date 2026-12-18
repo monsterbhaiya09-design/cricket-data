@@ -21,7 +21,7 @@ import os, json, gzip, datetime as dt
 import numpy as np, pandas as pd
 
 SCHEMA = 3
-ACT_V = 2          # bump to recompute stored actuals after a change in how they are computed
+ACT_V = 3          # bump to recompute stored actuals after a change in how they are computed
 KEEP_DAYS = 60
 FNAME = 'pred_archive.json'
 VARS = ('pre', 'post')
@@ -270,7 +270,7 @@ def _role_from_match(r, fg):
     return 'BAT'
 
 
-def _snap_act(sn, pts, allp, names):
+def _snap_act(sn, pts, allp, names, hteam=None):
     """actual points of one snapshot: per player, hits/11, C/VC, bankers, each team's score."""
     ps = sn['players']
     pids = [p.get('pid') for p in ps]
@@ -291,7 +291,20 @@ def _snap_act(sn, pts, allp, names):
         csc.append(round(sum(pa(j) for j in c['p']) + pa(c['c']) + 0.5 * pa(c['v']), 1))
         chits.append(sum(1 for j in c['p'] if pids[j] in topset))
     best = max([s for s in csc if s is not None], default=None)
-    return dict(a=a_list, hits=hits if len(xi) == 11 else None, n_xi=len(xi),
+    # why we missed the hindsight-best team's players: not in our candidate pool, or ranked below our Best XI (rank by exp)
+    order = sorted(range(len(ps)), key=lambda i: -(ps[i].get('x') or 0))
+    rank = {pids[i]: r + 1 for r, i in enumerate(order) if pids[i]}
+    xiset = {pids[i] for i in xi}
+    missed = []
+    for x in hteam or []:
+        if x['pid'] in xiset:
+            continue
+        if x['pid'] not in cand_idx:
+            missed.append([names.get(x['pid'], x['pid']), x['t'], round(x['pts']), 'not_in_pool', None])
+        else:
+            missed.append([names.get(x['pid'], x['pid']), x['t'], round(x['pts']), 'ranked', rank.get(x['pid'])])
+    flops = [[i, a_list[i], round(ps[i].get('x') or 0)] for i in xi if a_list[i] is None or a_list[i] < 15]
+    return dict(missed=missed, flops=flops, a=a_list, hits=hits if len(xi) == 11 else None, n_xi=len(xi),
                 top=[[cand_idx.get(x['pid'], -1), round(x['pts'])] + ([names.get(x['pid'], x['pid']), x['t']] if x['pid'] not in cand_idx else [])
                      for x in allp[:11]],
                 c=[ci, a_list[ci] if ci is not None else None], vc=[vi, a_list[vi] if vi is not None else None],
@@ -341,10 +354,12 @@ def compute_actuals(a, groups, names=None, force=False):
         allp.sort(key=lambda x: -x['pts'])
         hk, hind = CB.hindsight_best(np.array([x['pts'] for x in allp]), [x['r'] for x in allp], np.array([x['t'] for x in allp]))
         hind = round(hind, 1) if hind == hind else None
-        v['act'] = dict(src='cricsheet', v=ACT_V, mid=mid, hind=hind, hind_names=[names.get(allp[j]['pid'], allp[j]['pid']) for j in hk[:2]] if hk else [],
+        hteam = [allp[j] for j in hk] if hk else []
+        v['act'] = dict(src='cricsheet', v=ACT_V, mid=mid, hind=hind, hind_names=[names.get(x['pid'], x['pid']) for x in hteam[:2]],
+                        hind_team=[[names.get(x['pid'], x['pid']), x['t'], x['r'], round(x['pts']), x['pid']] for x in hteam],
                         winner=cr.winner_c if isinstance(cr.winner_c, str) else None)
         for sn in v['v'].values():
-            o = _snap_act(sn, pts, allp, names)
+            o = _snap_act(sn, pts, allp, names, hteam)
             o['share'] = round(o['best20'] / hind, 3) if o['best20'] is not None and hind else None
             o['xi_share'] = round(o['xi_score'] / hind, 3) if o['xi_score'] is not None and hind else None
             sn['act'] = o

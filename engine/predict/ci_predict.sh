@@ -28,40 +28,54 @@ if [ "$MODE" = "daily" ]; then
   python engine/predict/points.py
   PFMT=OD PREDICT_DIR=$PREDICT_DIR_OD python engine/predict/points.py
   PFMT=MD PREDICT_DIR=$PREDICT_DIR_MD python engine/predict/points.py
-  RETRAIN=${FORCE_RETRAIN:-0}
-  HAVE_MODELS=0
-  if gh release download data-latest -p models.tar.gz -D $DL --clobber 2>/dev/null; then
-    tar xzf $DL/models.tar.gz -C $MD; HAVE_MODELS=1
+  # Models: champion (production, models.tar.gz root + <FG>_<gender>/) and a weekly challenger (models/challenger/, same layout).
+  # The challenger is only promoted when model_gate.py shows it beats the champion beyond noise on matches neither has seen;
+  # a missing champion, a model-version change or FORCE_RETRAIN train the champion directly (as before).
+  DIRECT=${FORCE_RETRAIN:-0}
+  if gh release download data-latest -p models.tar.gz -D $DL --clobber 2>/dev/null; then tar xzf $DL/models.tar.gz -C $MD; else DIRECT=1; fi
+  age() { python -c "import json,datetime as d;m=json.load(open('$1/meta.json'));t=d.datetime.strptime(m['post_reg']['fitted_at'],'%Y-%m-%dT%H:%MZ');print((d.datetime.utcnow()-t).days)" 2>/dev/null || echo 99; }
+  MV=$(python -c "import json;print(json.load(open('$MD/meta.json')).get('version',''))" 2>/dev/null || echo "")
+  [ "$MV" != "2.0" ] && DIRECT=1
+  CAGE=$(age $MD/challenger); echo "champion version ${MV:-none}, age $(age $MD) d; challenger age $CAGE d; direct=$DIRECT"
+  TRAIN_ROOT=""
+  if [ "$DIRECT" = "1" ]; then TRAIN_ROOT=$MD; rm -rf $MD/challenger
+  elif [ "$CAGE" -ge 7 ]; then
+    if [ -f $MD/challenger/meta.json ]; then
+      echo "== weekly check: champion vs challenger on matches neither has seen"
+      ( cd engine/predict && python model_gate.py --champion $MD --challenger $MD/challenger --out $ST/model_gate.json ) | tee /tmp/gate.log || true
+      PROMOTE=$(grep '^PROMOTE=' /tmp/gate.log | tail -1 | cut -d= -f2)
+      for K in ${PROMOTE//,/ }; do
+        echo "promoting challenger $K"
+        if [ "$K" = "T20_male" ]; then rm -f $MD/*.txt; cp $MD/challenger/*.txt $MD/challenger/meta.json $MD/;
+        else rm -rf $MD/$K; cp -r $MD/challenger/$K $MD/$K; fi
+      done
+    fi
+    rm -rf $MD/challenger; mkdir -p $MD/challenger; TRAIN_ROOT=$MD/challenger
   fi
-  if [ "$HAVE_MODELS" = "1" ]; then
-    AGE=$(python -c "import json,datetime as d;m=json.load(open('$MD/meta.json'));t=d.datetime.strptime(m['post_reg']['fitted_at'],'%Y-%m-%dT%H:%MZ');print((d.datetime.utcnow()-t).days)" 2>/dev/null || echo 99)
-    MV=$(python -c "import json;print(json.load(open('$MD/meta.json')).get('version',''))" 2>/dev/null || echo "")
-    echo "model age: $AGE days, version: ${MV:-old}"; [ "$AGE" -ge 7 ] && RETRAIN=1; [ "$MV" != "2.0" ] && RETRAIN=1
-  else RETRAIN=1; fi
-  if [ "$RETRAIN" = "1" ]; then
-    echo "== retraining models (weekly)"
+  if [ -n "$TRAIN_ROOT" ]; then
+    echo "== training men's T20 into $TRAIN_ROOT"
     ( cd engine/predict
       python features.py base
       for r in "2014 2020" "2021 2023" "2024 2099"; do python features.py mu post $r; done
       for r in "2014 2018" "2019 2021" "2022 2024" "2025 2099"; do python features.py mu pre $r; done
       python features.py join post; python features.py join pre
-      rm -f $MD/*.txt $MD/meta.json
-      python train.py $MD )
-    tar czf $DL/models.tar.gz -C $MD .
+      rm -f $TRAIN_ROOT/*.txt $TRAIN_ROOT/meta.json
+      python train.py $TRAIN_ROOT )
   fi
-  # v2.1: one model set per format group x gender (models/<FG>_<gender>; men's T20 stays at the root), retrained weekly
+  # one model set per format group x gender; a group with no champion yet is trained straight into production
   for G in "T20 female" "OD male" "OD female" "MD male"; do
-    set -- $G; K=${1}_${2}; GA=$(python -c "import json,datetime as d;m=json.load(open('$MD/$K/meta.json'));t=d.datetime.strptime(m['post_reg']['fitted_at'],'%Y-%m-%dT%H:%MZ');print((d.datetime.utcnow()-t).days)" 2>/dev/null || echo 99)
-    if [ "$GA" -ge 7 ] || [ "${FORCE_RETRAIN:-0}" = "1" ]; then
-      echo "== training $K (age $GA days)"
-      DIRV=PREDICT_DIR; [ "$1" = "OD" ] && DIRV=PREDICT_DIR_OD; [ "$1" = "MD" ] && DIRV=PREDICT_DIR_MD
-      ( cd engine/predict; export PFMT=$1 GENDER=$2 PREDICT_DIR=${!DIRV} FEAT_OUT=/tmp/feat/$K; mkdir -p $FEAT_OUT
-        python features.py base
-        for v in post pre; do for r in "2014 2019" "2020 2023" "2024 2099"; do python features.py mu $v $r; done; python features.py join $v; done
-        rm -rf $MD/$K; mkdir -p $MD/$K; python train.py $MD/$K ) || echo "training $K failed (its fixtures get a 'no model' reason)"
-    fi
+    set -- $G; K=${1}_${2}
+    if [ ! -f $MD/$K/meta.json ]; then DEST=$MD/$K; elif [ -n "$TRAIN_ROOT" ]; then DEST=$TRAIN_ROOT/$K; else continue; fi
+    [ "$TRAIN_ROOT" = "$MD" ] && DEST=$MD/$K
+    echo "== training $K into $DEST"
+    DIRV=PREDICT_DIR; [ "$1" = "OD" ] && DIRV=PREDICT_DIR_OD; [ "$1" = "MD" ] && DIRV=PREDICT_DIR_MD
+    ( cd engine/predict; export PFMT=$1 GENDER=$2 PREDICT_DIR=${!DIRV} FEAT_OUT=/tmp/feat/$K; mkdir -p $FEAT_OUT
+      python features.py base
+      for v in post pre; do for r in "2014 2019" "2020 2023" "2024 2099"; do python features.py mu $v $r; done; python features.py join $v; done
+      rm -rf $DEST; mkdir -p $DEST; python train.py $DEST ) || echo "training $K failed (its fixtures get a 'no model' reason)"
   done
   DV=$(python -c "import json;print(json.load(open('data/out/version.json'))['version'])" 2>/dev/null || python -c "import json;print(json.load(open('data/prev/version.json'))['version'])" 2>/dev/null || echo "")
+  export LEARN_MD=$ROOT/reports/daily_learning.md
   python engine/predict/predict_job.py --mode daily --state $ST --models $MD --out $PO --people data/raw/people.csv --names data/raw/names.csv --data-version "$DV" --live "$LIVE" | tee /tmp/pjob.log
   # inputs for the light refresh job (no need to rebuild the database there)
   mkdir -p /tmp/pin/OD /tmp/pin/MD && cp $PREDICT_DIR/fp.parquet $PREDICT_DIR/ctx.parquet $PREDICT_DIR/dl.parquet $STYLES data/raw/people.csv /tmp/pin/
@@ -86,6 +100,7 @@ tar czf $DL/predict_state.tar.gz -C $ST .
 if [ "$MODE" = "daily" ]; then
   gh release upload data-latest $DL/predict_inputs.tar.gz --clobber
   [ -f $MD/meta.json ] && { tar czf $DL/models.tar.gz -C $MD .; gh release upload data-latest $DL/models.tar.gz --clobber; }
+  [ -f $ST/learning_log.json ] && gh release upload data-latest $ST/learning_log.json --clobber || true
 fi
 gh release upload data-latest $DL/predict_state.tar.gz --clobber
 if grep -q 'CHANGED=1' /tmp/pjob.log; then

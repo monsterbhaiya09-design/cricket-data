@@ -171,6 +171,21 @@ def update_archive(state, out, matches, sty=None):
             print(f'[archive] no {fg} points table: {e}')
     names = archive_names(sty)
     archive.compute_actuals(A, groups, names)
+    try:   # daily post-mortem: patterns in what we got right / wrong ("Kya seekha" in the app)
+        import learning
+        L = learning.learn(A)
+        A['learn'] = dict(updated=L['updated'], matches=L['matches'], bullets=L['bullets'], by_var=L['tables'].get('by_var'),
+                          roles=L['tables'].get('roles'), missed=L['tables'].get('missed'))
+        gate = None
+        gp = os.path.join(state, 'model_gate.json')
+        if os.path.exists(gp):
+            gate = json.load(open(gp))
+            A['learn']['model_gate'] = {k: v.get('decision') for k, v in gate.get('groups', {}).items()}
+            A['learn']['model_gate_at'] = gate.get('checked_at')
+        learning.write(state, L, os.environ.get('LEARN_MD'), gate)
+        print('[learning]', ' | '.join(L['bullets']))
+    except Exception as e:
+        import traceback; traceback.print_exc()
     n = archive.save(A, state, out)
     print(f'[archive] saved {len(A["matches"])} matches, {n} B; track {json.dumps(A["track"]["all"])}')
 

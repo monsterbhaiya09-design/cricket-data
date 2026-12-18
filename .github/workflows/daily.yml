@@ -107,4 +107,4 @@ jobs:
           date -u +"%Y-%m-%dT%H:%MZ" > last_update.txt
           [ -f data/out/version.json ] && cat data/out/version.json >> last_update.txt || cat data/prev/version.json >> last_update.txt || true
           git config user.name "cricket-bot"; git config user.email "cricket-bot@users.noreply.github.com"
-          git add last_update.txt && git commit -m "daily data $(date -u +%F)" && git push || echo "no change"
+          git add last_update.txt; git add reports/daily_learning.md 2>/dev/null || true; git commit -m "daily data $(date -u +%F)" && git push || echo "no change"
