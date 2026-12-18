@@ -17,6 +17,7 @@ gh release download data-latest -p predictions.json -D $DL --clobber 2>/dev/null
 pip install -q lightgbm pandas numpy scikit-learn scipy rapidfuzz duckdb pyarrow
 
 if gh release download data-latest -p predict_state.tar.gz -D $DL --clobber 2>/dev/null; then tar xzf $DL/predict_state.tar.gz -C $ST; else echo "no previous predict_state"; fi
+gh release download data-latest -p pred_backfill.json -D $ST --clobber 2>/dev/null || true   # backfilled predictions (backfill.yml) merged into the archive
 [ -n "${CRICKETDATA_API_KEY:-}" ] && echo "CricketData API key: present" || echo "CricketData API key: MISSING (add repo secret CRICKETDATA_API_KEY) - no fixtures/squads will be fetched"
 
 if [ "$MODE" = "daily" ]; then
@@ -89,6 +90,8 @@ fi
 gh release upload data-latest $DL/predict_state.tar.gz --clobber
 if grep -q 'CHANGED=1' /tmp/pjob.log; then
   gh release upload data-latest $PO/predictions.json --clobber
+  # prediction archive (frozen pre-start predictions + backfill + actual points); predictions_history.json = v1 copy for app <= 2.0.1
+  [ -f $ST/pred_archive.json.gz ] && gh release upload data-latest $ST/pred_archive.json.gz --clobber || true
   [ -f $ST/predictions_history.json ] && gh release upload data-latest $ST/predictions_history.json --clobber || true
   echo "predictions.json published ($(stat -c %s $PO/predictions.json) bytes)"
 fi

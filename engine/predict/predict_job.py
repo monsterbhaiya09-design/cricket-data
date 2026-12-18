@@ -152,27 +152,42 @@ def xi_order_ok(fp, players, mdate):
     return True
 
 
-def update_history(state, matches):
-    """predictions_history.json: the last prediction made before each match started (kept 60 days) -
-    lets the app show 'our pick vs what happened' on finished matches."""
-    p = os.path.join(state, 'predictions_history.json')
+def update_archive(state, out, matches, sty=None):
+    """frozen pre-start snapshots + backfilled entries + actual points from Cricsheet (engine/predict/archive.py)."""
+    import archive
+    A = archive.load(state)
+    archive.snapshot(A, matches)
+    archive.merge_backfill(A, os.path.join(state, 'pred_backfill.json'))
+    cut = (now_utc() - dt.timedelta(days=archive.KEEP_DAYS + 3)).strftime('%Y-%m-%d')
+    groups = {}
+    for fg, d in GROUP_DIRS.items():
+        try:
+            fp = pd.read_parquet(f'{d}/fp.parquet', columns=['match_id', 'mdate', 'gender', 'team', 'player_id', 'order_listed', 'balls_bowled', 'stumpings', 'pts'])
+            ctx = pd.read_parquet(f'{d}/ctx.parquet', columns=['match_id', 'mdate', 'gender', 'team1', 'team2', 'result', 'winner_c'])
+            for x in (fp, ctx):
+                x['mdate'] = pd.to_datetime(x.mdate)
+            groups[fg] = (fp[fp.mdate >= cut], ctx[ctx.mdate >= cut])
+        except Exception as e:
+            print(f'[archive] no {fg} points table: {e}')
+    names = archive_names(sty)
+    archive.compute_actuals(A, groups, names)
+    n = archive.save(A, state, out)
+    print(f'[archive] saved {len(A["matches"])} matches, {n} B; track {json.dumps(A["track"]["all"])}')
+
+
+def archive_names(sty=None):
+    names = {}
     try:
-        h = json.load(open(p))
+        pc = os.environ.get('PEOPLE_CSV')
+        if pc and os.path.exists(pc):
+            pe = pd.read_csv(pc, usecols=['identifier', 'name'])
+            names = dict(zip(pe.identifier, pe.name))
     except Exception:
-        h = {'schema': 1, 'matches': {}}
-    t = now_utc()
-    for m in matches:
-        st = parse_gmt(m['start'].replace('Z', ''))
-        if st is not None and t > st + dt.timedelta(minutes=15) and m['id'] in h['matches']:
-            continue   # frozen: keep the pre-match snapshot
-        h['matches'][m['id']] = dict(id=m['id'], start=m['start'], name=m['name'], series=m['series'], teams=[x['name'] for x in m['teams']],
-                                     venue=m.get('venue'), lineup=m['lineup'], xi_pts=m['xi_pts'],
-                                     players=[dict(n=x['n'], t=x['t'], pid=x['pid'], x=x['x'], p=x['p'], c=x['c'], r=x['r'])
-                                              for x in m['players'] if x['xi']])
-    cut = t - dt.timedelta(days=60)
-    h['matches'] = {k: v for k, v in h['matches'].items() if (parse_gmt(v['start'].replace('Z', '')) or t) >= cut}
-    h['updated'] = t.strftime('%Y-%m-%dT%H:%M:%SZ')
-    json.dump(h, open(p, 'w'), separators=(',', ':'), ensure_ascii=False)
+        pass
+    if sty is not None and 'source' in sty:
+        w = sty[sty.source.fillna('').str.startswith('wikipedia:')]
+        names.update(dict(zip(w.player_id, w.source.str[10:].str.replace(r'\s*\(.*\)$', '', regex=True))))
+    return names
 
 
 def main():
@@ -304,9 +319,11 @@ def main():
                              by_code={c: sum(1 for v in skipped if v['code'] == c) for c in sorted({v['code'] for v in skipped})}))
     json.dump(out, open(pred_f, 'w'), separators=(',', ':'), ensure_ascii=False)
     try:
-        update_history(a.state, matches)
+        os.environ.setdefault('PEOPLE_CSV', a.people)
+        update_archive(a.state, a.out, matches, sty)
     except Exception as e:
-        print('history update failed:', e)
+        import traceback; traceback.print_exc()
+        print('archive update failed:', e)
     rate = round(stats['mapped'] / stats['players'], 3) if stats['players'] else None
     last.update(sig=sig, generated=out['generated'], matches=len(matches), name_match=dict(stats, rate=rate),
                 api_hits_today=api.hits_today(), api_calls_run=api.calls, group_sig=gsig_all, skipped=len(skipped))

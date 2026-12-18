@@ -1,0 +1,89 @@
+name: backfill-predictions
+# One-off / occasional: predictions for recently finished matches that have no live (pre-start) snapshot, made with models
+# trained ONLY on matches before `since` and point-in-time features (strictly before each match date). Labelled 'backfill'.
+# Then merges them into the prediction archive (pred_archive.json.gz) and computes actual points. No API calls, no credits.
+on:
+  workflow_dispatch:
+    inputs:
+      since:
+        description: 'First match date to backfill (YYYY-MM-DD); models are trained on matches before it. Empty = 14 days ago'
+        default: ''
+      only:
+        description: 'Limit to groups, e.g. T20_male,OD_male (empty = all)'
+        default: ''
+permissions:
+  contents: write
+concurrency:
+  group: backfill
+  cancel-in-progress: false
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PREDICT_DIR: /tmp/predict
+      PREDICT_DIR_OD: /tmp/predict_OD
+      PREDICT_DIR_MD: /tmp/predict_MD
+      DUCK_TMP: /tmp/duck
+      DUCK_MEM: 6GB
+      STYLES: /tmp/pin/player_styles.parquet
+      PEOPLE_CSV: /tmp/pin/people.csv
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -q lightgbm pandas numpy scikit-learn scipy rapidfuzz duckdb pyarrow
+      - name: Inputs (points tables from the last daily run)
+        run: |
+          mkdir -p /tmp/pin /tmp/predict /tmp/predict_OD /tmp/predict_MD /tmp/duck /tmp/st /tmp/dl
+          gh release download data-latest -p predict_inputs.tar.gz -D /tmp/dl --clobber
+          tar xzf /tmp/dl/predict_inputs.tar.gz -C /tmp/pin
+          cp /tmp/pin/*.parquet /tmp/predict/; cp /tmp/pin/OD/*.parquet /tmp/predict_OD/; cp /tmp/pin/MD/*.parquet /tmp/predict_MD/
+          gh release download data-latest -p predict_state.tar.gz -D /tmp/dl --clobber && tar xzf /tmp/dl/predict_state.tar.gz -C /tmp/st || true
+          gh release download data-latest -p pred_backfill.json -D /tmp/st --clobber || echo "no previous backfill"
+          S="${{ inputs.since }}"; [ -z "$S" ] && S=$(date -u -d '14 days ago' +%Y-%m-%d); echo "SINCE=$S" >> $GITHUB_ENV
+          echo "data version $(cat /tmp/pin/data_version.txt)"
+      - name: Train models on matches before ${{ env.SINCE }}
+        run: |
+          cd engine/predict
+          export TRAIN_UNTIL=$SINCE
+          want() { [ -z "${{ inputs.only }}" ] || echo ",${{ inputs.only }}," | grep -q ",$1,"; }
+          if want T20_male; then
+            python features.py base
+            for r in "2014 2020" "2021 2023" "2024 2099"; do python features.py mu post $r; done
+            for r in "2014 2018" "2019 2021" "2022 2024" "2025 2099"; do python features.py mu pre $r; done
+            python features.py join post; python features.py join pre
+            python train.py /tmp/bfm
+          fi
+          for G in "T20 female" "OD male" "OD female" "MD male"; do
+            set -- $G; K=${1}_${2}; want $K || continue
+            DIRV=PREDICT_DIR; [ "$1" = "OD" ] && DIRV=PREDICT_DIR_OD; [ "$1" = "MD" ] && DIRV=PREDICT_DIR_MD
+            ( export PFMT=$1 GENDER=$2 PREDICT_DIR=${!DIRV} FEAT_OUT=/tmp/feat/$K; mkdir -p $FEAT_OUT
+              python features.py base
+              for v in post pre; do for r in "2014 2019" "2020 2023" "2024 2099"; do python features.py mu $v $r; done; python features.py join $v; done
+              mkdir -p /tmp/bfm/$K; python train.py /tmp/bfm/$K ) || echo "training $K failed"
+          done
+          python - <<'PY'
+          import json, glob
+          for f in sorted(glob.glob('/tmp/bfm/**/meta.json', recursive=True)):
+              m = json.load(open(f)); print(f, 'trained_until', m.get('post_reg', {}).get('trained_until'))
+          PY
+      - name: Backfill + merge into the archive
+        run: |
+          python engine/predict/backfill.py --models /tmp/bfm --since $SINCE --out /tmp/st/pred_backfill.json \
+            --archive /tmp/st/pred_archive.json ${{ inputs.only && format('--only {0}', inputs.only) || '' }}
+          python engine/predict/archive_update.py /tmp/st /tmp/pout
+      - name: Publish
+        run: |
+          N=$(gh run list -w predict_refresh.yml -s in_progress --json databaseId -q 'length' || echo 0)
+          [ "$N" != "0" ] && sleep 240
+          gh release upload data-latest /tmp/st/pred_backfill.json --clobber
+          gh release upload data-latest /tmp/pout/pred_archive.json.gz /tmp/pout/predictions_history.json --clobber
+          tar czf /tmp/dl/predict_state.tar.gz -C /tmp/st .
+          gh release upload data-latest /tmp/dl/predict_state.tar.gz --clobber
+          python - <<'PY'
+          import json
+          a = json.load(open('/tmp/st/pred_archive.json'))
+          print('TRACK', json.dumps(a['track']))
+          PY

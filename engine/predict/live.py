@@ -75,7 +75,8 @@ class Predictor:
     def rows_for(self, f):
         """f: fixture dict with teams, players per team [{pid, name, role, api_id}], variant."""
         mdate = pd.Timestamp(f['start'][:10])
-        if mdate <= self.last_date:   # data already has a later match (should not happen for upcoming games)
+        if mdate <= self.last_date and not os.environ.get('PREDICT_ASOF'):   # data already has a later match (upcoming games only;
+            # backfill.py sets PREDICT_ASOF: features stay strictly before the real past date)
             mdate = self.last_date + pd.Timedelta(days=1)
         mid = 'live_' + f['id']
         rows = []
