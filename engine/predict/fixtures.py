@@ -28,6 +28,7 @@ WATCH_SEARCH = ['Indian Premier League', 'Big Bash League', 'Pakistan Super Leag
                 'International League T20', 'Major League Cricket', 'Bangladesh Premier League', 'Lanka Premier League',
                 'Super Smash', 'Vitality Blast']
 EXCLUDE = re.compile(r'women|\bu-?19\b|under[- ]19|softball|legends|masters|\bu-?23\b|emerging|\bxi\b|unofficial|\ba\b team', re.I)
+NOT_T20 = re.compile(r'\bODI\b|one[- ]day|world cup qualifier|50[- ]over|\btest\b', re.I)
 TEAM_ALIAS = {'united states': 'United States of America', 'usa': 'United States of America', 'uae': 'United Arab Emirates',
               'royal challengers bangalore': 'Royal Challengers Bengaluru', 'kings xi punjab': 'Punjab Kings',
               'delhi daredevils': 'Delhi Capitals', 'png': 'Papua New Guinea'}
@@ -42,6 +43,10 @@ def parse_gmt(s):
         return dt.datetime.fromisoformat(s.replace('Z', '')).replace(tzinfo=UTC)
     except Exception:
         return None
+
+
+def is_not_t20(f):
+    return bool(NOT_T20.search(f.get('series', '') + ' ' + f.get('name', ''))) and not re.search(r'T20', f.get('series', ''), re.I)
 
 
 def norm(s):
@@ -167,8 +172,8 @@ class Fixtures:
             if m.get('id') not in seen:
                 lists.append((m.get('series_id'), m.get('name', '').split(',')[-1].strip(), [m]))
         for sid, sname, ml in lists:
-            if EXCLUDE.search(sname):
-                continue
+            if EXCLUDE.search(sname) or NOT_T20.search(sname) and not re.search(r'T20', sname, re.I):
+                continue   # CricketData tags 50-over qualifiers 't20': trust the series name
             ev, tier = classify(sname)
             for m in ml:
                 if m.get('matchType') != 't20' or EXCLUDE.search(m.get('name', '')):
@@ -188,7 +193,10 @@ class Fixtures:
                         rec[k] = old[k]
                 if m['id'] not in self.fx:
                     added += 1
+                rec['has_squad'] = rec['has_squad'] or bool(old.get('has_squad'))   # cached series_info may be older than match_info
                 self.fx[m['id']] = {**old, **rec}
+        for k in [k for k, f in self.fx.items() if is_not_t20(f)]:
+            self.fx.pop(k)
         self.log.append(f'discovery: {len(series)} candidate series, {added} new fixtures, {len(self.fx)} tracked')
 
     def _mk(self, m, sname, sid, ev, tier):
@@ -253,7 +261,7 @@ class Fixtures:
     def upcoming(self):
         now = now_utc()
         out = [f for f in self.fx.values() if parse_gmt(f['start']) and parse_gmt(f['start']) >= now - dt.timedelta(hours=5)
-               and not f.get('match_ended')]
+               and not f.get('match_ended') and not is_not_t20(f)]
         return sorted(out, key=lambda f: f['start'])
 
     # ------------------------------------------------------------ squads
@@ -293,6 +301,9 @@ class Fixtures:
             tried = parse_gmt(f.get('squad_tried', '')) if f.get('squad_tried') else None
             if tried and now_utc() - tried < dt.timedelta(hours=6):
                 continue   # not announced at the last try: retry at most every 6 h
+            if not f.get('has_squad'):
+                self.log.append(f"squads: {f['name']}: API reports no squad yet (hasSquad false) - no credits spent, recent-XI pool")
+                continue   # match_squad returns data:[] for 10 credits when hasSquad is false (seen 18 Dec: 5 x 10 credits wasted)
             t0 = parse_gmt(f['start'])
             if t0 - now_utc() > dt.timedelta(hours=40):
                 continue   # squads are usually announced late; don't spend credits days ahead
@@ -351,6 +362,8 @@ class Fixtures:
             m = d.get('data') or {}
             self._schema('match_info', d)
             f['match_started'] = bool(m.get('matchStarted')); f['match_ended'] = bool(m.get('matchEnded'))
+            if 'hasSquad' in m:
+                f['has_squad'] = bool(m.get('hasSquad'))
             tw = m.get('tossWinner')
             if tw:
                 ct = next((c for a, c in zip(f['api_teams'], f['teams']) if norm(a) == norm(tw) or SequenceMatcher(None, norm(a), norm(tw)).ratio() > 0.85), None)
@@ -362,7 +375,7 @@ class Fixtures:
             elif f.get('toss') and not f.get('post_toss_squad_done') and (self.learn.get('post_toss_squad_useful') is True or (
                     self.learn.get('post_toss_squad_useful') is None and self.learn.get('post_toss_squad_tries', 0) < 3)):
                 f['post_toss_squad_done'] = True
-                if self.api.hits_today() + 10 <= self.api.budget:
+                if f.get('has_squad') and self.api.hits_today() + 10 <= self.api.budget:
                     d2 = self.api.get('match_squad', max_age_h=None, id=f['id'])
                     if d2 and d2.get('status') == 'success' and d2.get('data'):
                         self._schema('match_squad', d2)

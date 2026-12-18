@@ -1,0 +1,40 @@
+name: ticker
+# GitHub delays/drops cron schedules on this repo (18 Dec 2026: live.yml fired about every 3 h instead of every 15 min,
+# predict_refresh.yml about every 3.5 h instead of every 30 min). This job stays alive ~5 h 40 min, dispatches
+# live.yml every 15 min and predict_refresh.yml every 30 min, then dispatches itself again (workflow_dispatch from
+# GITHUB_TOKEN is allowed to start runs). Free on a public repo. The scripts themselves decide whether to spend
+# CricketData credits (live <= 35/day, predictions <= 60/day, both stop at 95 server hitsToday), so extra ticks cost
+# no credits. The 6-hourly cron only restarts the chain if it ever breaks; concurrency keeps one ticker at a time.
+on:
+  schedule:
+    - cron: '11 */6 * * *'
+  workflow_dispatch:
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: ticker
+  cancel-in-progress: false
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      R: ${{ github.repository }}
+    steps:
+      - name: Dispatch live-scores (15 min) and predict-refresh (30 min)
+        run: |
+          end=$(( $(date +%s) + 340*60 ))
+          i=0
+          while [ "$(date +%s)" -lt "$end" ]; do
+            gh workflow run live.yml -R "$R" && echo "$(date -u +%H:%M) live.yml dispatched" || echo "live dispatch failed"
+            if [ $((i % 2)) -eq 0 ]; then
+              gh workflow run predict_refresh.yml -R "$R" && echo "$(date -u +%H:%M) predict_refresh.yml dispatched" || echo "predict dispatch failed"
+            fi
+            i=$((i+1))
+            sleep 900
+          done
+      - name: Keep the chain going
+        if: always()
+        run: gh workflow run ticker.yml -R "$R" || echo "self-dispatch failed (the 6-hourly cron restarts it)"

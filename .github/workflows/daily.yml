@@ -54,8 +54,12 @@ jobs:
           fi
       - name: Merge last 2 days
         run: |
-          /tmp/getzip.sh https://cricsheet.org/downloads/recently_added_2_json.zip data/raw/recent.zip
-          python engine/update.py data/raw/recent.zip
+          # Cricsheet sometimes answers with an HTML bot-check page (run 50133897219): keep the base data and carry on
+          if /tmp/getzip.sh https://cricsheet.org/downloads/recently_added_2_json.zip data/raw/recent.zip; then
+            python engine/update.py data/raw/recent.zip
+          else
+            echo "::warning::recently_added_2_json.zip unavailable - using yesterday's base data (predictions still run)"
+          fi
       - name: Build tables
         run: |
           python engine/stats.py data/db
