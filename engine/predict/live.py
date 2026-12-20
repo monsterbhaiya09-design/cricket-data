@@ -56,6 +56,16 @@ class Predictor:
         self.fp = self.S['fp']
         self.last_date = self.fp.mdate.max()
 
+    def extras(self, d, need):
+        """add the combined challenger's extra point-in-time features (combined.EXTRA) to candidate rows."""
+        import combined
+        unknown = set(need) - set(combined.EXTRA)
+        if unknown:
+            raise KeyError(f'model needs unknown features {sorted(unknown)[:5]}')
+        if getattr(self, '_cb', None) is None:
+            self._cb = combined.build(F.PFMT, F.GENDER)
+        return combined.attach(d, self._cb)
+
     def regs(self, variant):
         r = [self.m[k] for k in sorted(self.m) if k.startswith(f'{variant}_reg_s')]
         return r or [self.m[f'{variant}_reg']]   # pre-v2 model dirs
@@ -125,6 +135,10 @@ class Predictor:
             # post-toss with a usable batting order -> lean + announced XI position model ('post_ord')
             use_ord = variant == 'post' and d.xi_pos.notna().all() and any(k.startswith('post_ord_reg') for k in self.m)
             regs = self.regs('post_ord' if use_ord else variant)
+            used = regs + [self.m.get(f'{variant}_{k}') for k in ('clf', 'lt15', 'p30', 'q90')]
+            need = {c for b in used if b is not None for c in b.feature_name()} - set(d.columns)
+            if need:   # challenger models only (combined.py extra features); production models never need this
+                d = self.extras(d, need)
             X = d[regs[0].feature_name()].astype(float)
             d['exp_pts'] = np.mean([r.predict(d[r.feature_name()].astype(float)) for r in regs], axis=0)
             d['meta_model'] = 'post_ord' if use_ord else variant

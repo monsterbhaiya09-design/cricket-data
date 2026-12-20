@@ -83,6 +83,8 @@ if [ "$MODE" = "daily" ]; then
   [ -s data/raw/names.csv ] && cp data/raw/names.csv /tmp/pin/ || true
   echo "$DV" > /tmp/pin/data_version.txt
   tar czf $DL/predict_inputs.tar.gz -C /tmp/pin .
+  # weekly COMBINED challenger (combined.py): forward ledger vs the champion + retrain; own release assets, production untouched
+  bash engine/predict/ci_challenger.sh $MD || echo "combined challenger step failed (production unaffected)"
 else
   gh release download data-latest -p predict_inputs.tar.gz -D $DL --clobber
   gh release download data-latest -p models.tar.gz -D $DL --clobber

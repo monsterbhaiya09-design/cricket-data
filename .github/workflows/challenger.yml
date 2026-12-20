@@ -1,0 +1,43 @@
+name: combined-challenger
+# Manual run of the weekly COMBINED challenger step (engine/predict/ci_challenger.sh): scores it against the champion on unseen
+# matches and/or retrains it. Inputs = release predict_inputs + models (no database build, NO CricketData API key, no credits).
+# Writes only challenger_cmb.tar.gz and combined_gate.json; production models / predictions.json are not touched.
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'retrain even if the combined challenger is < 7 days old'
+        type: boolean
+        default: true
+permissions:
+  contents: write
+concurrency:
+  group: daily-data
+  cancel-in-progress: false
+jobs:
+  challenger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PREDICT_DIR: /tmp/predict
+      PREDICT_DIR_T20: /tmp/predict
+      PREDICT_DIR_OD: /tmp/predict_OD
+      PREDICT_DIR_MD: /tmp/predict_MD
+      STYLES: /tmp/pin/player_styles.parquet
+      PEOPLE_CSV: /tmp/pin/people.csv
+      DUCK_TMP: /tmp/duck
+      DUCK_MEM: 6GB
+      FORCE_CMB: ${{ inputs.force && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -q lightgbm pandas numpy scikit-learn scipy duckdb pyarrow rapidfuzz
+      - name: Combined challenger
+        run: |
+          mkdir -p /tmp/pin /tmp/predict /tmp/predict_OD /tmp/predict_MD /tmp/duck /tmp/dl /tmp/models
+          gh release download data-latest -p predict_inputs.tar.gz -D /tmp/dl --clobber && tar xzf /tmp/dl/predict_inputs.tar.gz -C /tmp/pin
+          cp /tmp/pin/*.parquet /tmp/predict/; cp /tmp/pin/OD/*.parquet /tmp/predict_OD/; cp /tmp/pin/MD/*.parquet /tmp/predict_MD/
+          gh release download data-latest -p models.tar.gz -D /tmp/dl --clobber && tar xzf /tmp/dl/models.tar.gz -C /tmp/models
+          bash engine/predict/ci_challenger.sh /tmp/models
