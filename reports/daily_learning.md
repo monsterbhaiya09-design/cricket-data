@@ -1,4 +1,4 @@
-# Daily learning (2026-12-20)
+# Daily learning (2026-12-21)
 
 Scored matches in the archive (last 60 days): 103 (192 snapshots). Live = published before the start; backfill = made afterwards from pre-match data only.
 
