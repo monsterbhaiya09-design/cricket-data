@@ -1,4 +1,4 @@
-# Daily learning (2026-12-25)
+# Daily learning (2026-12-26)
 
 Scored matches in the archive (last 60 days): 114 (203 snapshots). Live = published before the start; backfill = made afterwards from pre-match data only.
 
@@ -71,3 +71,60 @@ not in our pool 0.14, ranked 12-15 0.353, ranked 16+ 0.507
 | vidarbha cricket association stadium | 6 | 7.0 |
 | udayana cricket ground | 10 | 7.2 |
 | bay oval | 3 | 7.33 |
+
+## Weekly model check (champion vs challenger)
+
+```
+{
+ "checked_at": "2026-12-26T06:23:50Z",
+ "min_n": 30,
+ "rule": "promote if n>=30 and diff > 2*se",
+ "groups": {
+  "T20_male": {
+   "decision": "keep",
+   "n": 17,
+   "since": "2026-12-17",
+   "champion": 7.0,
+   "challenger": 7.0,
+   "diff": 0.0,
+   "se": 0.086,
+   "why": "too few unseen matches"
+  },
+  "T20_female": {
+   "decision": "keep",
+   "n": 0,
+   "why": "only 0 unseen matches since 2026-12-15"
+  },
+  "OD_male": {
+   "decision": "keep",
+   "n": 7,
+   "since": "2026-12-17",
+   "champion": 6.71,
+   "challenger": 6.71,
+   "diff": 0.0,
+   "se": 0.0,
+   "why": "too few unseen matches"
+  },
+  "OD_female": {
+   "decision": "keep",
+   "n": 5,
+   "since": "2026-12-16",
+   "champion": 7.2,
+   "challenger": 6.8,
+   "diff": -0.4,
+   "se": 0.245,
+   "why": "too few unseen matches"
+  },
+  "MD_male": {
+   "decision": "keep",
+   "n": 2,
+   "why": "only 2 unseen matches since 2026-12-15"
+  },
+  "MD_female": {
+   "decision": "skip",
+   "why": "no champion or challenger model"
+  }
+ },
+ "promote": []
+}
+```
