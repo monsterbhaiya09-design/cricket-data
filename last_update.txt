@@ -1,16 +1,16 @@
-2026-12-31T07:02Z
+2027-01-01T07:27Z
 {
- "version": 202612220654,
+ "version": 202701010724,
  "schema": 1,
- "latest_match": "2026-12-21",
- "matches": 23936,
- "players": 14195,
- "built_at": "2026-12-22T06:54Z",
- "size": 11806806,
- "sha256": "50fac3bc75f3fcbbf37607a94988fd46dd2f4d16a9fac261d461971c8e0c5ce5",
- "db_size": 36605952,
- "db_sha256": "98d8423af67f8169df4b926751768a3a2628a30d3172a185746339d921e7c069",
- "fingerprint": "2026-12-21|23936|14195|282956|1|sc3259",
+ "latest_match": "2026-12-31",
+ "matches": 23975,
+ "players": 14212,
+ "built_at": "2027-01-01T07:24Z",
+ "size": 11830230,
+ "sha256": "b2efb15bb128a4cc07420a11a37d3f4a74147dec669490042042fffceb4cb818",
+ "db_size": 36704256,
+ "db_sha256": "1349a0fb9da0a7fbe1a468dfe9ecf99a7eefeaeacc6a0db6427a0ef1da471c64",
+ "fingerprint": "2026-12-31|23975|14212|283276|1|sc3298",
  "sc_from": "2025-10-01",
  "url": "https://github.com/monsterbhaiya09-design/cricket-data/releases/download/data-latest/app.db.gz"
 }
